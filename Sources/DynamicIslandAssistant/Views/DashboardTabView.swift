@@ -7,6 +7,7 @@ struct DashboardTabView: View {
     @ObservedObject var pomodoro: PomodoroService
     @ObservedObject var clipboard: ClipboardService
     @ObservedObject var weather: WeatherService
+    @ObservedObject var audio: AudioService
 
     var body: some View {
         HStack(spacing: 14) {
@@ -22,9 +23,9 @@ struct DashboardTabView: View {
             centerCardWithDots
                 .frame(maxWidth: .infinity)
 
-            // 第 4 列：右侧 Apple Music 原生风格卡片（支持拖拽进度条）
+            // 第 4 列：右侧 Apple Music 原生风格卡片（歌单/随机/进度/输出设备）
             rightMediaVisualCard
-                .frame(width: 218)
+                .frame(width: 234)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -380,8 +381,32 @@ struct DashboardTabView: View {
 
                     Spacer(minLength: 2)
 
-                    MusicBarsView(isAnimating: media.nowPlaying.isPlaying)
-                        .frame(width: 18, height: 16)
+                    VStack(spacing: 6) {
+                        MusicBarsView(isAnimating: media.nowPlaying.isPlaying)
+                            .frame(width: 18, height: 14)
+
+                        Button {
+                            media.toggleFavorite { success, isFav in
+                                if success {
+                                    appState.showToast(isFav ? "★ 已同步收藏到 Apple Music" : "已取消 Apple Music 喜爱")
+                                } else {
+                                    appState.showToast("在线流媒体曲目受苹果接口限制，需在 Apple Music 内点击喜爱")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: media.nowPlaying.isFavorited ? "star.fill" : "star")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(media.nowPlaying.isFavorited ? .pink : .white.opacity(0.6))
+                                .frame(width: 22, height: 22)
+                                .background(
+                                    media.nowPlaying.isFavorited ? Color.pink.opacity(0.22) : Color.white.opacity(0.08),
+                                    in: Circle()
+                                )
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(media.nowPlaying.isFavorited ? "取消 Apple Music 喜爱" : "收藏到 Apple Music 喜爱")
+                    }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
@@ -428,49 +453,118 @@ struct DashboardTabView: View {
                             .frame(width: 34, alignment: .trailing)
                     }
 
-                    // 喜爱星标 + 上一首 / 播放暂停 / 下一首
-                    HStack(spacing: 16) {
-                        Button {
-                            media.toggleFavorite { success, isFav in
-                                if success {
-                                    appState.showToast(isFav ? "★ 已同步收藏到 Apple Music" : "已取消 Apple Music 喜爱")
-                                } else {
-                                    appState.showToast("在线流媒体曲目受苹果接口限制，需在 Apple Music 内点击喜爱")
+                    // 歌单切换 + 随机播放 + 上一首 / 圆形播放暂停 / 下一首 + 输出设备切换
+                    HStack(spacing: 0) {
+                        // 左：歌单菜单
+                        Menu {
+                            if media.playlists.isEmpty {
+                                Button("刷新歌单列表") {
+                                    media.refreshPlaylists()
+                                }
+                            } else {
+                                ForEach(media.playlists, id: \.self) { name in
+                                    Button(name) {
+                                        media.playPlaylist(name)
+                                        appState.showToast("正在播放歌单：\(name)")
+                                    }
                                 }
                             }
                         } label: {
-                            Image(systemName: media.nowPlaying.isFavorited ? "star.fill" : "star")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(media.nowPlaying.isFavorited ? .pink : .white.opacity(0.75))
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .frame(width: 26, height: 26)
+                                .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .frame(width: 26, height: 26)
+                        .help("切换 Apple Music 歌单")
+                        .onAppear {
+                            if media.playlists.isEmpty { media.refreshPlaylists() }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        // 随机播放
+                        Button {
+                            media.toggleShuffle()
+                            appState.showToast(media.nowPlaying.isShuffleEnabled ? "已开启随机播放" : "已关闭随机播放")
+                        } label: {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(media.nowPlaying.isShuffleEnabled ? .pink : .white.opacity(0.65))
                                 .frame(width: 24, height: 24)
-                                .background(
-                                    media.nowPlaying.isFavorited ? Color.pink.opacity(0.22) : Color.white.opacity(0.1),
-                                    in: Circle()
-                                )
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .help(media.nowPlaying.isFavorited ? "取消 Apple Music 喜爱" : "收藏到 Apple Music 喜爱")
+                        .help(media.nowPlaying.isShuffleEnabled ? "关闭随机播放" : "开启随机播放")
 
+                        Spacer(minLength: 4)
+
+                        // 上一首
                         Button { media.previousTrack() } label: {
                             Image(systemName: "backward.fill")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.9))
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
 
+                        Spacer(minLength: 4)
+
+                        // 居中圆形播放/暂停大按钮
                         Button { media.togglePlayPause() } label: {
                             Image(systemName: media.nowPlaying.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 19, weight: .bold))
+                                .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Color.white.opacity(0.14), in: Circle())
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
 
+                        Spacer(minLength: 4)
+
+                        // 下一首
                         Button { media.nextTrack() } label: {
                             Image(systemName: "forward.fill")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.9))
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+
+                        Spacer(minLength: 4)
+
+                        // 右：音频输出设备切换菜单
+                        Menu {
+                            ForEach(audio.outputDevices) { dev in
+                                Button {
+                                    audio.selectOutputDevice(dev)
+                                    appState.showToast("输出已切换至 \(dev.name)")
+                                } label: {
+                                    HStack {
+                                        Text(dev.name)
+                                        if dev.id == audio.currentOutputDeviceID {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: audio.currentOutputName.contains("AirPods") || audio.currentOutputName.contains("耳机") ? "headphones" : "laptopcomputer")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .frame(width: 26, height: 26)
+                                .contentShape(Circle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .frame(width: 26, height: 26)
+                        .help("切换声音输出设备（\(audio.currentOutputName)）")
                     }
                 }
             } else {

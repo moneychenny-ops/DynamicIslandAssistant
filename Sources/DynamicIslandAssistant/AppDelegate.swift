@@ -8,7 +8,7 @@ enum NotchMetrics {
     static let shoulderRadius: CGFloat = 16
     /// 底部预留空间（容纳右下角悬浮锁定按钮与外部悬浮 Toast 气泡）
     static let bottomOverlayAllowance: CGFloat = 54
-    static let expandedWidth: CGFloat = 760
+    static let expandedWidth: CGFloat = 780
 
     /// 动态读取当前主屏真实硬件刘海宽度（无刘海屏回退 180pt）
     @MainActor
@@ -278,9 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let screen = targetScreen() else { return }
         let mouse = NSEvent.mouseLocation
 
-        if event.type == .leftMouseDown || event.type == .rightMouseDown {
-            // 展开状态下，点击灵动岛外部空白处时收起（锁定状态除外）
-            guard appState.isExpanded, !appState.isPinned else { return }
+        if appState.isExpanded {
             let visibleHeight = appState.selectedTab.expandedHeight + 18
             let visibleWidth = NotchMetrics.expandedWidth + NotchMetrics.shoulderRadius * 2 + 24
             let activeRect = NSRect(
@@ -289,14 +287,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 width: visibleWidth,
                 height: visibleHeight
             )
-            if !activeRect.contains(mouse) {
-                collapseIsland(force: false)
+
+            // 点击外部空白处：立即收起（锁定状态除外）
+            if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                if !appState.isPinned && !activeRect.contains(mouse) {
+                    collapseIsland(force: false)
+                }
+                return
+            }
+
+            // 鼠标移动：在灵动岛内则取消收起计时；离开灵动岛 0.2 秒后自动平滑收起
+            if activeRect.contains(mouse) {
+                collapseWorkItem?.cancel()
+            } else if !appState.isPinned && !isEditingText() && !hasActivePopupMenu() {
+                scheduleCollapse(after: 0.2)
             }
             return
         }
 
-        // 仅在收起态时，鼠标移入顶部刘海区域或拖文件靠近顶部自动唤醒
-        guard !appState.isExpanded else { return }
+        // 收起态：鼠标移入顶部刘海区域或拖文件靠近顶部自动唤醒
+        guard event.type == .mouseMoved || event.type == .leftMouseDragged else { return }
         let hasIndicators = !appState.stealthCollapsedMode || appState.mediaService.nowPlaying.isPlaying || appState.pomodoroService.isRunning
         let triggerWidth = NotchMetrics.collapsedWidth(hasSideIndicators: hasIndicators, screen: screen) + 12
         let triggerHeight = NotchMetrics.collapsedHeight(screen: screen) + 4
@@ -313,6 +323,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             expandIsland()
         }
+    }
+
+    private func isEditingText() -> Bool {
+        guard let panel, panel.isKeyWindow else { return false }
+        return panel.firstResponder is NSTextView
+    }
+
+    private func hasActivePopupMenu() -> Bool {
+        // 若当前有下拉菜单（歌单/输出设备）弹出，暂不自动收起
+        NSApp.windows.contains { $0.className.contains("Menu") && $0.isVisible }
+    }
+
+    private func scheduleCollapse(after delay: TimeInterval) {
+        collapseWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.collapseIsland(force: false)
+        }
+        collapseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func expandIsland() {

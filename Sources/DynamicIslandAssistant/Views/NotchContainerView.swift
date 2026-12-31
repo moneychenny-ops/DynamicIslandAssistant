@@ -192,7 +192,7 @@ struct NotchContainerView: View {
             Group {
                 switch appState.selectedTab {
                 case .dashboard:
-                    DashboardTabView(appState: appState, media: media, pomodoro: pomodoro, clipboard: clipboard, weather: weather)
+                    DashboardTabView(appState: appState, media: media, pomodoro: pomodoro, clipboard: clipboard, weather: weather, audio: audio)
                 case .launcher:
                     LauncherTabView(launcher: launcher, onLaunched: { onCollapse() })
                 case .shelf:

@@ -9,6 +9,7 @@ struct NowPlayingInfo: Equatable {
     var artist: String = "点击右侧卡片启动 Apple Music"
     var isPlaying: Bool = false
     var isFavorited: Bool = false
+    var isShuffleEnabled: Bool = false
     var position: Double = 0
     var duration: Double = 0
 
@@ -47,6 +48,7 @@ struct NowPlayingInfo: Equatable {
 final class MediaService: ObservableObject {
     @Published var nowPlaying = NowPlayingInfo()
     @Published var artwork: NSImage? = nil
+    @Published var playlists: [String] = []
 
     private var timer: Timer?
     private var isFetching = false
@@ -54,6 +56,7 @@ final class MediaService: ObservableObject {
 
     func startPolling() {
         refresh()
+        refreshPlaylists()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -129,6 +132,64 @@ final class MediaService: ObservableObject {
         NSWorkspace.shared.openApplication(at: url, configuration: config)
         Task.detached(priority: .userInitiated) {
             _ = Self.runOsascript("tell application \"Music\" to activate")
+        }
+    }
+
+    /// 切换随机播放模式
+    func toggleShuffle() {
+        let target = !nowPlaying.isShuffleEnabled
+        nowPlaying.isShuffleEnabled = target
+        let script = "tell application \"Music\" to set shuffle enabled to \(target ? "true" : "false")"
+        Task.detached(priority: .userInitiated) {
+            _ = Self.runOsascript(script)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            await MainActor.run { [weak self] in
+                self?.refresh()
+            }
+        }
+    }
+
+    /// 刷新 Apple Music 用户歌单列表
+    func refreshPlaylists() {
+        Task.detached(priority: .utility) {
+            let script = """
+            if application "Music" is running then
+                tell application "Music"
+                    set pList to name of every user playlist
+                    set AppleScript's text item delimiters to "|||"
+                    return pList as string
+                end tell
+            end if
+            return ""
+            """
+            guard let out = Self.runOsascript(script), !out.isEmpty else { return }
+            let raw = out.components(separatedBy: "|||")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0 != "音乐视频" && $0 != "Music Videos" }
+            await MainActor.run { [weak self] in
+                self?.playlists = raw
+            }
+        }
+    }
+
+    /// 播放指定名称的 Apple Music 歌单
+    func playPlaylist(_ name: String) {
+        let escaped = name.replacingOccurrences(of: "\"", with: "\\\"")
+        let script = """
+        tell application "Music"
+            if it is not running then
+                launch
+                delay 1.0
+            end if
+            play playlist "\(escaped)"
+        end tell
+        """
+        Task.detached(priority: .userInitiated) {
+            _ = Self.runOsascript(script)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            await MainActor.run { [weak self] in
+                self?.refresh()
+            }
         }
     }
 
@@ -239,7 +300,11 @@ final class MediaService: ObservableObject {
                     try
                         set tFav to favorited of current track
                     end try
-                    return "Music|||" & pState & "|||" & tName & "|||" & tArtist & "|||" & tPos & "|||" & tDur & "|||" & tFav
+                    set tShuf to false
+                    try
+                        set tShuf to shuffle enabled
+                    end try
+                    return "Music|||" & pState & "|||" & tName & "|||" & tArtist & "|||" & tPos & "|||" & tDur & "|||" & tFav & "|||" & tShuf
                 end if
             end tell
         end if
@@ -259,6 +324,7 @@ final class MediaService: ObservableObject {
             artist: parts[3].isEmpty ? "未知艺术家" : parts[3],
             isPlaying: parts[1].lowercased() == "playing",
             isFavorited: parts.count >= 7 ? (parts[6].lowercased() == "true") : false,
+            isShuffleEnabled: parts.count >= 8 ? (parts[7].lowercased() == "true") : false,
             position: Double(parts[4].replacingOccurrences(of: ",", with: ".")) ?? 0,
             duration: Double(parts[5].replacingOccurrences(of: ",", with: ".")) ?? 0
         )
