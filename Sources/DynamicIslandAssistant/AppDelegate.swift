@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
+    private var localKeyMonitor: Any?
     private var collapseWorkItem: DispatchWorkItem?
     private var resizeWorkItem: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
@@ -90,9 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
+        setupMainMenu()
         setupMenuBar()
         setupNotchPanel()
         setupMouseMonitors()
+        setupKeyMonitor()
 
         // 监听标签页切换：变高时立刻扩画布，变矮时等弹簧动画结束后再收画布，保证全程丝滑不裁切
         appState.$selectedTab
@@ -144,6 +147,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appState.cameraService.stop()
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
+        if let m = localKeyMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    // MARK: - 主菜单（支持 ⌘Q 完全退出与输入框标准编辑快捷键）
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "偏好设置…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "退出灵动岛助手", action: #selector(quitAction), keyEquivalent: "q")
+        appMenu.items.forEach { $0.target = self }
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func setupKeyMonitor() {
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "q" {
+                NSApp.terminate(nil)
+                return nil
+            }
+            return event
+        }
     }
 
     // MARK: - 菜单栏图标
@@ -202,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 390),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 430),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

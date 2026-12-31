@@ -39,9 +39,11 @@ struct ToolsTabView: View {
                 RoundedRectangle(cornerRadius: 10)
                     .fill(Color.black.opacity(0.6))
 
-                if camera.isRunning {
-                    CameraPreviewRepresentable(session: camera.session)
-                        .scaleEffect(x: -1, y: 1)
+                if camera.isRunning, let frame = camera.currentFrame {
+                    Image(nsImage: frame)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 } else {
                     VStack(spacing: 6) {
@@ -129,43 +131,5 @@ struct ToolsTabView: View {
         appState.weatherCity = trimmed
         weather.fetchWeather(for: trimmed)
         appState.showToast("正在刷新 \(trimmed) 天气...")
-    }
-}
-
-/// AVFoundation 摄像头镜像预览包装器
-struct CameraPreviewRepresentable: NSViewRepresentable {
-    let session: AVCaptureSession
-
-    func makeNSView(context: Context) -> CameraPreviewNSView {
-        let view = CameraPreviewNSView()
-        view.setSession(session)
-        return view
-    }
-
-    func updateNSView(_ nsView: CameraPreviewNSView, context: Context) {}
-}
-
-final class CameraPreviewNSView: NSView {
-    private let previewLayer = AVCaptureVideoPreviewLayer()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        previewLayer.videoGravity = .resizeAspectFill
-        layer = previewLayer
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func setSession(_ session: AVCaptureSession) {
-        previewLayer.session = session
-        previewLayer.frame = bounds
-    }
-
-    override func layout() {
-        super.layout()
-        previewLayer.frame = bounds
     }
 }

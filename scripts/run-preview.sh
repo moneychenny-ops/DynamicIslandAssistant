@@ -8,9 +8,12 @@ swift build -c debug
 
 APP_DIR=".build/debug/灵动岛助手.app"
 rm -rf "$APP_DIR"
-mkdir -p "$APP_DIR/Contents/MacOS"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp ".build/debug/DynamicIslandAssistant" "$APP_DIR/Contents/MacOS/DynamicIslandAssistant"
+if [ -f "Resources/AppIcon.icns" ]; then
+    cp "Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -23,6 +26,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>灵动岛助手</string>
     <key>CFBundleExecutable</key>
     <string>DynamicIslandAssistant</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.chenny.dynamic-island-assistant</string>
     <key>CFBundleInfoDictionaryVersion</key>

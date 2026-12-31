@@ -1,14 +1,19 @@
 import Foundation
+import AppKit
 @preconcurrency import AVFoundation
+import CoreImage
 
-/// 前置摄像头镜子服务（强制使用 MacBook 内置前置镜头，串行队列管理避免闪退）
+/// 前置摄像头镜子服务（强制使用 MacBook 内置前置镜头，基于 VideoDataOutput 实时输出镜像帧，彻底避免透明 NSPanel 下预览层黑屏）
 @MainActor
-final class CameraService: ObservableObject {
+final class CameraService: NSObject, ObservableObject {
     @Published var isRunning: Bool = false
-    @Published var statusMessage: String = "点击下方按钮开启前置镜子"
+    @Published var currentFrame: NSImage? = nil
+    @Published var statusMessage: String = "点击上方「开启」使用前置镜子"
 
-    let session = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "com.chenny.dynamic-island-assistant.camera")
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.chenny.dynamic-island-assistant.camera.session")
+    private let frameQueue = DispatchQueue(label: "com.chenny.dynamic-island-assistant.camera.frames", qos: .userInteractive)
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var isConfigured = false
 
     func toggle() {
@@ -48,6 +53,7 @@ final class CameraService: ObservableObject {
         guard isRunning else { return }
         let capSession = session
         isRunning = false
+        currentFrame = nil
         statusMessage = "镜子已关闭"
         sessionQueue.async {
             if capSession.isRunning {
@@ -62,8 +68,8 @@ final class CameraService: ObservableObject {
         statusMessage = "正在启动内置摄像头..."
 
         sessionQueue.async { [weak self] in
+            guard let self else { return }
             if !alreadyConfigured {
-                // 优先且强制查找 MacBook 内置前置摄像头，避免唤醒 iPhone 连续互通相机
                 let discovery = AVCaptureDevice.DiscoverySession(
                     deviceTypes: [.builtInWideAngleCamera],
                     mediaType: .video,
@@ -72,21 +78,31 @@ final class CameraService: ObservableObject {
                 guard let device = discovery.devices.first,
                       let input = try? AVCaptureDeviceInput(device: device) else {
                     Task { @MainActor in
-                        self?.isRunning = false
-                        self?.statusMessage = "未检测到 MacBook 内置前置摄像头"
+                        self.isRunning = false
+                        self.statusMessage = "未检测到 MacBook 内置前置摄像头"
                     }
                     return
                 }
+
+                let output = AVCaptureVideoDataOutput()
+                output.alwaysDiscardsLateVideoFrames = true
+                output.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+                output.setSampleBufferDelegate(self, queue: self.frameQueue)
 
                 capSession.beginConfiguration()
                 capSession.sessionPreset = .medium
                 if capSession.canAddInput(input) {
                     capSession.addInput(input)
                 }
+                if capSession.canAddOutput(output) {
+                    capSession.addOutput(output)
+                }
                 capSession.commitConfiguration()
 
                 Task { @MainActor in
-                    self?.isConfigured = true
+                    self.isConfigured = true
                 }
             }
 
@@ -95,8 +111,30 @@ final class CameraService: ObservableObject {
             }
 
             Task { @MainActor in
-                self?.isRunning = true
-                self?.statusMessage = ""
+                self.isRunning = true
+                self.statusMessage = "正在接收画面..."
+            }
+        }
+    }
+}
+
+extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
+    nonisolated func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        // 水平镜像翻转，模拟真实照镜子体验
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer).oriented(.upMirrored)
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
+        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+
+        Task { @MainActor [weak self] in
+            guard let self, self.isRunning else { return }
+            self.currentFrame = nsImage
+            if !self.statusMessage.isEmpty {
+                self.statusMessage = ""
             }
         }
     }

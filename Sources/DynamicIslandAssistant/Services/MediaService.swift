@@ -166,22 +166,48 @@ final class MediaService: ObservableObject {
         }
     }
 
-    /// 直接绑定 Apple Music：若未打开则启动并开始播放，已打开则切换播放/暂停
+    /// 直接绑定 Apple Music：冷启动或 stopped 空队列时自动起播「喜爱歌曲」或资料库，无需手动切去点播放
     func openAndPlayAppleMusic() {
         let script = """
         tell application "Music"
-            if it is running then
-                playpause
-            else
+            if it is not running then
                 launch
-                delay 0.8
+                delay 1.2
+            end if
+            set pState to (player state as string)
+            if pState is "playing" then
+                pause
+            else if pState is "paused" then
                 play
+            else
+                -- stopped 状态：先尝试续播，若仍为 stopped 则自动播放喜爱歌曲或资料库
+                try
+                    play
+                end try
+                delay 0.35
+                if (player state as string) is not "playing" then
+                    try
+                        play playlist "喜爱歌曲"
+                    on error
+                        try
+                            play playlist "Favorite Songs"
+                        on error
+                            try
+                                play library playlist 1
+                            end try
+                        end try
+                    end try
+                end if
             end if
         end tell
         """
         Task.detached(priority: .userInitiated) {
             _ = Self.runOsascript(script)
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            await MainActor.run { [weak self] in
+                self?.refresh()
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             await MainActor.run { [weak self] in
                 self?.refresh()
             }
