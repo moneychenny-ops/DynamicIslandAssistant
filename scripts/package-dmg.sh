@@ -1,0 +1,80 @@
+#!/bin/zsh
+set -e
+
+cd "$(dirname "$0")/.."
+
+VERSION="${1:-1.0.0}"
+APP_NAME="灵动岛助手"
+DIST_DIR="dist"
+APP_DIR="$DIST_DIR/${APP_NAME}.app"
+DMG_STAGING="$DIST_DIR/dmg_staging"
+DMG_PATH="$DIST_DIR/${APP_NAME}-v${VERSION}.dmg"
+
+echo "🔨 正在编译 Release 正式版..."
+swift build -c release
+
+echo "📦 正在组装 ${APP_NAME}.app ..."
+rm -rf "$DIST_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+
+cp ".build/release/DynamicIslandAssistant" "$APP_DIR/Contents/MacOS/DynamicIslandAssistant"
+chmod +x "$APP_DIR/Contents/MacOS/DynamicIslandAssistant"
+
+cat > "$APP_DIR/Contents/Info.plist" << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundleExecutable</key>
+    <string>DynamicIslandAssistant</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.chenny.dynamic-island-assistant</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>灵动岛助手需要访问前置摄像头，以提供快捷照镜子功能（仅在你手动开启时使用，收起自动关闭）。</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>灵动岛助手需要与 Apple Music 通信，以同步显示正在播放的曲目、专辑封面与播放控制。</string>
+</dict>
+</plist>
+EOF
+
+echo "🔏 正在执行本地签名..."
+codesign --force --deep --sign - "$APP_DIR"
+
+echo "💿 正在生成 DMG 安装镜像..."
+mkdir -p "$DMG_STAGING"
+cp -R "$APP_DIR" "$DMG_STAGING/"
+ln -s /Applications "$DMG_STAGING/Applications"
+
+hdiutil create \
+    -volname "${APP_NAME} v${VERSION}" \
+    -srcfolder "$DMG_STAGING" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"
+
+rm -rf "$DMG_STAGING"
+
+echo "✅ 打包完成："
+echo "   App: $(pwd)/$APP_DIR"
+echo "   DMG: $(pwd)/$DMG_PATH"
+ls -lh "$DMG_PATH"

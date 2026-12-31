@@ -1,0 +1,370 @@
+import AppKit
+import SwiftUI
+import Combine
+
+/// 灵动岛尺寸常量（自动读取 MacBook 真实硬件刘海宽高，零误差贴合）
+enum NotchMetrics {
+    static let topBarHeight: CGFloat = 38
+    static let shoulderRadius: CGFloat = 16
+    /// 底部预留空间（容纳右下角悬浮锁定按钮与外部悬浮 Toast 气泡）
+    static let bottomOverlayAllowance: CGFloat = 54
+    static let expandedWidth: CGFloat = 760
+
+    /// 动态读取当前主屏真实硬件刘海宽度（无刘海屏回退 180pt）
+    @MainActor
+    static func hardwareNotchWidth(for screen: NSScreen?) -> CGFloat {
+        guard let screen,
+              let left = screen.auxiliaryTopLeftArea,
+              let right = screen.auxiliaryTopRightArea else {
+            return 180
+        }
+        let notchW = screen.frame.width - left.width - right.width
+        return notchW > 40 ? notchW : 180
+    }
+
+    /// 动态读取当前主屏真实硬件刘海高度（无刘海屏回退 30pt）
+    @MainActor
+    static func hardwareNotchHeight(for screen: NSScreen?) -> CGFloat {
+        guard let screen else { return 30 }
+        let inset = screen.safeAreaInsets.top
+        if inset > 0 { return inset }
+        let menuBarH = screen.frame.maxY - screen.visibleFrame.maxY
+        return menuBarH > 0 ? min(menuBarH, 32) : 30
+    }
+
+    @MainActor
+    static var hardwareNotchSafeWidth: CGFloat {
+        let screen = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main ?? NSScreen.screens.first
+        return max(hardwareNotchWidth(for: screen) + 12, 200)
+    }
+
+    @MainActor
+    static func collapsedWidth(hasSideIndicators: Bool, screen: NSScreen?) -> CGFloat {
+        let base = hardwareNotchWidth(for: screen)
+        return hasSideIndicators ? (base + 84) : base
+    }
+
+    @MainActor
+    static func collapsedHeight(screen: NSScreen?) -> CGFloat {
+        hardwareNotchHeight(for: screen)
+    }
+}
+
+/// 顶层无边框悬浮窗（浮在菜单栏之上，支持文本输入且不抢占无关窗口）
+final class NotchPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    init(contentRect: NSRect) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isFloatingPanel = true
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 3)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        hidesOnDeactivate = false
+        isMovable = false
+    }
+}
+
+/// 应用主代理：管理菜单栏图标、灵动岛悬浮窗、独立设置窗口与鼠标悬停/拖拽唤醒
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let appState = AppState()
+    private var panel: NotchPanel?
+    private var settingsWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var collapseWorkItem: DispatchWorkItem?
+    private var resizeWorkItem: DispatchWorkItem?
+    private var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+
+        setupMenuBar()
+        setupNotchPanel()
+        setupMouseMonitors()
+
+        // 监听标签页切换：变高时立刻扩画布，变矮时等弹簧动画结束后再收画布，保证全程丝滑不裁切
+        appState.$selectedTab
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] newTab in
+                guard let self, self.appState.isExpanded, let panel = self.panel else { return }
+                let targetFrame = self.frameForState(expanded: true, tab: newTab)
+                self.resizeWorkItem?.cancel()
+                if targetFrame.height >= panel.frame.height {
+                    panel.setFrame(targetFrame, display: true, animate: false)
+                } else {
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, self.appState.isExpanded else { return }
+                        self.panel?.setFrame(self.frameForState(expanded: true, tab: self.appState.selectedTab), display: true, animate: false)
+                    }
+                    self.resizeWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.36, execute: work)
+                }
+            }
+            .store(in: &cancellables)
+
+        // 监听无痕模式/播放/番茄钟变化，在收起态时自动同步贴合刘海尺寸
+        Publishers.CombineLatest3(
+            appState.$stealthCollapsedMode,
+            appState.mediaService.$nowPlaying,
+            appState.pomodoroService.$isRunning
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _, _, _ in
+            guard let self, !self.appState.isExpanded else { return }
+            self.panel?.setFrame(self.frameForState(expanded: false), display: true, animate: false)
+        }
+        .store(in: &cancellables)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(screenParametersDidChange),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+
+        // 启动后延迟 0.15s 做一次完整液态展开，方便直接看到动画效果
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.expandIsland()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        appState.cameraService.stop()
+        if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
+        if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    // MARK: - 菜单栏图标
+    private func setupMenuBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "灵动岛助手")
+            button.toolTip = "灵动岛助手"
+        }
+
+        let menu = NSMenu()
+        menu.addItem(withTitle: "展开 / 收起灵动岛", action: #selector(toggleIslandAction), keyEquivalent: "i")
+        menu.addItem(withTitle: "锁定 / 解锁展开", action: #selector(togglePinAction), keyEquivalent: "p")
+        menu.addItem(withTitle: "偏好设置…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle: "退出灵动岛助手", action: #selector(quitAction), keyEquivalent: "q")
+        menu.items.forEach { $0.target = self }
+        item.menu = menu
+        statusItem = item
+    }
+
+    // MARK: - 创建灵动岛悬浮窗
+    private func setupNotchPanel() {
+        let initialFrame = frameForState(expanded: false)
+        let notchPanel = NotchPanel(contentRect: initialFrame)
+
+        let rootView = NotchContainerView(
+            appState: appState,
+            media: appState.mediaService,
+            pomodoro: appState.pomodoroService,
+            clipboard: appState.clipboardService,
+            weather: appState.weatherService,
+            camera: appState.cameraService,
+            launcher: appState.launcherService,
+            audio: appState.audioService,
+            onCollapse: { [weak self] in self?.collapseIsland(force: true) },
+            onExpand: { [weak self] in self?.expandIsland() },
+            onOpenSettings: { [weak self] in self?.openSettingsWindow() }
+        )
+
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.frame = NSRect(origin: .zero, size: initialFrame.size)
+        hosting.autoresizingMask = [.width, .height]
+        notchPanel.contentView = hosting
+        notchPanel.orderFrontRegardless()
+
+        panel = notchPanel
+    }
+
+    // MARK: - 独立原生设置窗口（对标参考视频 00:53）
+    func openSettingsWindow() {
+        if let existing = settingsWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 390),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "灵动岛助手 · 偏好设置"
+        window.center()
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+            rootView: SettingsWindowView(appState: appState, weather: appState.weatherService)
+        )
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow = window
+    }
+
+    // MARK: - 鼠标悬停唤醒 + 点击外部空白处收起
+    private func setupMouseMonitors() {
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            Task { @MainActor in
+                self?.handleMouseEvent(event)
+            }
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            Task { @MainActor in
+                self?.handleMouseEvent(event)
+            }
+            return event
+        }
+    }
+
+    private func handleMouseEvent(_ event: NSEvent) {
+        guard let screen = targetScreen() else { return }
+        let mouse = NSEvent.mouseLocation
+
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            // 展开状态下，点击灵动岛外部空白处时收起（锁定状态除外）
+            guard appState.isExpanded, !appState.isPinned else { return }
+            let visibleHeight = appState.selectedTab.expandedHeight + 18
+            let visibleWidth = NotchMetrics.expandedWidth + NotchMetrics.shoulderRadius * 2 + 24
+            let activeRect = NSRect(
+                x: screen.frame.midX - visibleWidth / 2,
+                y: screen.frame.maxY - visibleHeight,
+                width: visibleWidth,
+                height: visibleHeight
+            )
+            if !activeRect.contains(mouse) {
+                collapseIsland(force: false)
+            }
+            return
+        }
+
+        // 仅在收起态时，鼠标移入顶部刘海区域或拖文件靠近顶部自动唤醒
+        guard !appState.isExpanded else { return }
+        let hasIndicators = !appState.stealthCollapsedMode || appState.mediaService.nowPlaying.isPlaying || appState.pomodoroService.isRunning
+        let triggerWidth = NotchMetrics.collapsedWidth(hasSideIndicators: hasIndicators, screen: screen) + 12
+        let triggerHeight = NotchMetrics.collapsedHeight(screen: screen) + 4
+        let triggerRect = NSRect(
+            x: screen.frame.midX - triggerWidth / 2,
+            y: screen.frame.maxY - triggerHeight,
+            width: triggerWidth,
+            height: triggerHeight
+        )
+
+        if triggerRect.contains(mouse) {
+            if event.type == .leftMouseDragged {
+                appState.selectedTab = .shelf
+            }
+            expandIsland()
+        }
+    }
+
+    func expandIsland() {
+        collapseWorkItem?.cancel()
+        resizeWorkItem?.cancel()
+        guard let panel else { return }
+
+        // 先把画布展开到位，再在下一帧触发 SwiftUI 液态弹簧生长动画
+        let targetFrame = frameForState(expanded: true)
+        panel.setFrame(targetFrame, display: true, animate: false)
+        panel.orderFrontRegardless()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                self.appState.isExpanded = true
+            }
+        }
+    }
+
+    func collapseIsland(force: Bool) {
+        collapseWorkItem?.cancel()
+        resizeWorkItem?.cancel()
+        if !force && appState.isPinned { return }
+        guard panel != nil else { return }
+
+        if appState.cameraService.isRunning {
+            appState.cameraService.stop()
+        }
+
+        // 先执行柔和无抖动的液态收缩动画，彻底收稳后再静默缩小窗口热区
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.9)) {
+            appState.isExpanded = false
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.appState.isExpanded else { return }
+            self.panel?.setFrame(self.frameForState(expanded: false), display: true, animate: false)
+        }
+        resizeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+    }
+
+    private func targetScreen() -> NSScreen? {
+        NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func frameForState(expanded: Bool, tab: IslandTab? = nil) -> NSRect {
+        guard let screen = targetScreen() else {
+            return NSRect(x: 0, y: 0, width: 200, height: 32)
+        }
+        let activeTab = tab ?? appState.selectedTab
+        if expanded {
+            let width = NotchMetrics.expandedWidth + NotchMetrics.shoulderRadius * 2 + 28
+            let height = activeTab.expandedHeight + NotchMetrics.bottomOverlayAllowance
+            let x = screen.frame.midX - width / 2
+            let y = screen.frame.maxY - height
+            return NSRect(x: x, y: y, width: width, height: height)
+        } else {
+            let hasIndicators = !appState.stealthCollapsedMode || appState.mediaService.nowPlaying.isPlaying || appState.pomodoroService.isRunning
+            let bodyW = NotchMetrics.collapsedWidth(hasSideIndicators: hasIndicators, screen: screen)
+            let width = hasIndicators ? (bodyW + NotchMetrics.shoulderRadius * 2) : bodyW
+            let height = NotchMetrics.collapsedHeight(screen: screen)
+            let x = screen.frame.midX - width / 2
+            let y = screen.frame.maxY - height
+            return NSRect(x: x, y: y, width: width, height: height)
+        }
+    }
+
+    @objc private func screenParametersDidChange() {
+        panel?.setFrame(frameForState(expanded: appState.isExpanded), display: true, animate: false)
+    }
+
+    @objc private func toggleIslandAction() {
+        if appState.isExpanded {
+            collapseIsland(force: true)
+        } else {
+            expandIsland()
+        }
+    }
+
+    @objc private func togglePinAction() {
+        appState.isPinned.toggle()
+        if appState.isPinned && !appState.isExpanded {
+            expandIsland()
+        }
+    }
+
+    @objc private func openSettingsAction() {
+        openSettingsWindow()
+    }
+
+    @objc private func quitAction() {
+        NSApp.terminate(nil)
+    }
+}
