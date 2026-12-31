@@ -143,11 +143,20 @@ struct NotchContainerView: View {
 
         return HStack(spacing: 0) {
             if hasCollapsedSideIndicators {
-                // 左侧微耳翼（留足内边距，不压弧线）
+                // 左侧微耳翼：播放音乐时显示实时圆角小专辑封面，否则显示天气图标
                 HStack(spacing: 4) {
                     if media.nowPlaying.isPlaying {
-                        MusicBarsView(isAnimating: true)
-                            .frame(width: 12, height: 11)
+                        if let art = media.artwork {
+                            Image(nsImage: art)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 20, height: 20)
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                        } else {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.pink)
+                        }
                     } else if let w = weather.weather, !appState.stealthCollapsedMode {
                         Image(systemName: w.symbol)
                             .font(.system(size: 11, weight: .semibold))
@@ -160,9 +169,12 @@ struct NotchContainerView: View {
                 // 精确留空给硬件刘海
                 Spacer(minLength: notchW)
 
-                // 右侧微耳翼（留足内边距，不压弧线）
+                // 右侧微耳翼：播放音乐时显示动态音律条，否则显示时间
                 Group {
-                    if !appState.stealthCollapsedMode {
+                    if media.nowPlaying.isPlaying {
+                        MusicBarsView(isAnimating: true)
+                            .frame(width: 14, height: 12)
+                    } else if !appState.stealthCollapsedMode {
                         TimelineView(.periodic(from: .now, by: 15)) { context in
                             Text(context.date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))

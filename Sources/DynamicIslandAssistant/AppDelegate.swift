@@ -157,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "偏好设置…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "关闭窗口", action: #selector(closeSettingsAction), keyEquivalent: "w")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "退出灵动岛助手", action: #selector(quitAction), keyEquivalent: "q")
         appMenu.items.forEach { $0.target = self }
@@ -177,11 +178,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupKeyMonitor() {
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "q" {
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if flags == .command, key == "q" {
                 NSApp.terminate(nil)
                 return nil
+            }
+            if flags == .command, key == "w" {
+                if let win = self?.settingsWindow, win.isKeyWindow || win.isVisible {
+                    win.close()
+                    return nil
+                }
             }
             return event
         }
@@ -432,6 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettingsAction() {
         openSettingsWindow()
+    }
+
+    @objc private func closeSettingsAction() {
+        settingsWindow?.close()
     }
 
     @objc private func quitAction() {
