@@ -332,6 +332,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         if triggerRect.contains(mouse) {
+            // 四指上推进入 Mission Control（调度中心）切换桌面/窗口时，移到刘海区不激活展开
+            if isMissionControlActive(on: screen) { return }
             if event.type == .leftMouseDragged {
                 appState.selectedTab = .shelf
             }
@@ -347,6 +349,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func hasActivePopupMenu() -> Bool {
         // 若当前有下拉菜单（歌单/输出设备）弹出，暂不自动收起
         NSApp.windows.contains { $0.className.contains("Menu") && $0.isVisible }
+    }
+
+    /// 检测当前是否处于 macOS 调度中心（Mission Control / 四指上推切换窗口与桌面状态）
+    private func isMissionControlActive(on screen: NSScreen) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let screenW = screen.frame.width
+        for info in list {
+            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
+            let name = info[kCGWindowName as String] as? String ?? ""
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            guard alpha > 0.01 else { continue }
+
+            // 1. 任意进程出现 Mission Control / Exposé 窗口
+            if name.localizedCaseInsensitiveContains("Mission Control")
+                || name.localizedCaseInsensitiveContains("Exposé") {
+                return true
+            }
+
+            let boundsDict = info[kCGWindowBounds as String] as? [String: Any]
+            let w = (boundsDict?["Width"] as? CGFloat) ?? CGFloat((boundsDict?["Width"] as? Double) ?? 0)
+            let h = (boundsDict?["Height"] as? CGFloat) ?? CGFloat((boundsDict?["Height"] as? Double) ?? 0)
+            let y = (boundsDict?["Y"] as? CGFloat) ?? CGFloat((boundsDict?["Y"] as? Double) ?? 0)
+
+            // 2. Dock 进程：正常桌面仅存在底部/侧边 layer==20 的矮 Dock 栏；
+            //    进入调度中心时 Dock 会出现非 layer==20 的覆盖层、大面积缩略图画布或顶部桌面切换栏
+            if owner == "Dock" {
+                if layer != 20 && (w >= 100 && h >= 40) {
+                    return true
+                }
+                if w >= 300 && h >= 160 {
+                    return true
+                }
+                if y <= 60 && w >= screenW * 0.4 && h >= 30 {
+                    return true
+                }
+            }
+
+            // 3. WindowManager 进程：正常桌面仅有 layer < 0 的 Wallpaper；
+            //    若出现 layer >= 0 的大面积覆盖窗或顶部空间条，即处于调度中心/台前调度覆盖状态
+            if owner == "WindowManager" && layer >= 0 && w >= 300 && h >= 60 {
+                return true
+            }
+        }
+        return false
     }
 
     private func scheduleCollapse(after delay: TimeInterval) {

@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - 标注工具类型与数据模型
+// MARK: - 标注工具类型与数据模型（1~9 对应工具栏前 9 个绘制图标）
 enum AnnotationTool: Int, CaseIterable {
     case rect = 1
     case ellipse = 2
@@ -10,6 +10,7 @@ enum AnnotationTool: Int, CaseIterable {
     case mosaic = 6
     case text = 7
     case number = 8
+    case highlighter = 9
 }
 
 struct AnnotationItem {
@@ -29,8 +30,8 @@ final class ScreenshotOverlayWindow: NSWindow {
     var onCancel: (() -> Void)?
     var onCopy: ((NSImage) -> Void)?
     var onSave: ((NSImage) -> Void)?
-    var onPin: ((NSImage, NSRect) -> Void)?
     var onOCR: ((CGImage) -> Void)?
+    var onScrollCapture: ((CGImage, NSRect) -> Void)?
 
     private var canvasView: ScreenshotCanvasView!
 
@@ -57,8 +58,8 @@ final class ScreenshotOverlayWindow: NSWindow {
         canvas.onCancel = { [weak self] in self?.onCancel?() }
         canvas.onCopy = { [weak self] img in self?.onCopy?(img) }
         canvas.onSave = { [weak self] img in self?.onSave?(img) }
-        canvas.onPin = { [weak self] img, rect in self?.onPin?(img, rect) }
         canvas.onOCR = { [weak self] cgImg in self?.onOCR?(cgImg) }
+        canvas.onScrollCapture = { [weak self] cgImg, rect in self?.onScrollCapture?(cgImg, rect) }
 
         self.canvasView = canvas
         self.contentView = canvas
@@ -66,7 +67,7 @@ final class ScreenshotOverlayWindow: NSWindow {
     }
 }
 
-// MARK: - 核心交互画布（全屏浅灰遮罩 + 十字准星 + 8点缩放选框 + 标注绘制 + 底部白色工具栏）
+// MARK: - 核心交互画布（全屏浅灰遮罩 + 十字准星 + 8点缩放选框 + 9种标注 + 完整16项底部白色工具栏）
 @MainActor
 private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     let cgImage: CGImage
@@ -76,10 +77,9 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     var onCancel: (() -> Void)?
     var onCopy: ((NSImage) -> Void)?
     var onSave: ((NSImage) -> Void)?
-    var onPin: ((NSImage, NSRect) -> Void)?
     var onOCR: ((CGImage) -> Void)?
+    var onScrollCapture: ((CGImage, NSRect) -> Void)?
 
-    // 选区状态
     private enum DragMode {
         case none
         case creating(anchor: NSPoint)
@@ -102,7 +102,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     // 标注状态
     private var selectedTool: AnnotationTool? = nil
     private var selectedColor: NSColor = NSColor(calibratedRed: 0.96, green: 0.26, blue: 0.24, alpha: 1)
-    private var selectedLineWidth: CGFloat = 3.0
+    private var selectedLineWidth: CGFloat = 3.5
     private var annotations: [AnnotationItem] = []
     private var activeAnnotation: AnnotationItem? = nil
     private var activeTextField: NSTextField? = nil
@@ -138,7 +138,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         self.screenFrame = screenFrame
         super.init(frame: frame)
 
-        // 初始化鼠标位置（转换为 flipped 坐标）
         let globalMouse = NSEvent.mouseLocation
         self.mouseLocation = NSPoint(
             x: globalMouse.x - screenFrame.minX,
@@ -172,7 +171,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         updateCursor(at: convert(event.locationInWindow, from: nil))
     }
 
-    // MARK: - 构建白色底部浮动工具栏（对标参考视频 00:06）
+    // MARK: - 底部白色浮动工具栏（完整 16 项，严格对标参考图顺序）
     private func setupToolbar() {
         let bar = NSView(frame: .zero)
         bar.wantsLayer = true
@@ -187,7 +186,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         bar.isHidden = true
 
         let btnSize: CGFloat = 28
-        let gap: CGFloat = 4
+        let gap: CGFloat = 3
         var x: CGFloat = 8
 
         func addToolButton(_ tool: AnnotationTool, symbol: String, tip: String) {
@@ -218,36 +217,37 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             x += 7
         }
 
-        // 8 个标注工具
-        addToolButton(.rect, symbol: "rectangle", tip: "矩形框")
-        addToolButton(.ellipse, symbol: "circle", tip: "椭圆")
-        addToolButton(.line, symbol: "line.diagonal", tip: "直线")
-        addToolButton(.arrow, symbol: "arrow.up.right", tip: "箭头")
-        addToolButton(.pen, symbol: "pencil.tip", tip: "画笔")
-        addToolButton(.mosaic, symbol: "checkerboard.rectangle", tip: "马赛克")
-        addToolButton(.text, symbol: "textformat", tip: "文字标注")
-        addToolButton(.number, symbol: "1.circle", tip: "序号标记")
+        // 1~9：标注绘制工具
+        addToolButton(.rect, symbol: "rectangle", tip: "1. 矩形框")
+        addToolButton(.ellipse, symbol: "circle", tip: "2. 椭圆")
+        addToolButton(.line, symbol: "line.diagonal", tip: "3. 直线")
+        addToolButton(.arrow, symbol: "arrow.up.right", tip: "4. 箭头")
+        addToolButton(.pen, symbol: "pencil.tip", tip: "5. 画笔涂鸦")
+        addToolButton(.mosaic, symbol: "checkerboard.rectangle", tip: "6. 马赛克")
+        addToolButton(.text, symbol: "textformat", tip: "7. 文字标注")
+        addToolButton(.number, symbol: "1.circle", tip: "8. 序号标记")
+        addToolButton(.highlighter, symbol: "highlighter", tip: "9. 荧光笔高亮")
 
         addSeparator()
 
-        // 实用动作：贴图 / 撤销 / OCR
-        addActionButton(symbol: "pin", tip: "贴图（钉在屏幕上）", tint: NSColor(white: 0.22, alpha: 1), action: #selector(pinClicked))
+        // 10~11：撤销 / OCR
         addActionButton(symbol: "arrow.uturn.backward", tip: "撤销标注 (⌘Z)", tint: NSColor(white: 0.22, alpha: 1), action: #selector(undoClicked))
-        addActionButton(symbol: "text.viewfinder", tip: "OCR 识别文字", tint: NSColor(white: 0.22, alpha: 1), action: #selector(ocrClicked))
+        addActionButton(symbol: "text.viewfinder", tip: "OCR 离线识字", tint: NSColor(white: 0.22, alpha: 1), action: #selector(ocrClicked))
 
         addSeparator()
 
-        // 输出结束：取消 / 保存 / 完成复制
-        addActionButton(symbol: "xmark", tip: "取消 (Esc)", tint: NSColor(calibratedRed: 0.85, green: 0.22, blue: 0.22, alpha: 1), action: #selector(cancelClicked))
-        addActionButton(symbol: "arrow.down.to.line", tip: "保存 PNG 到桌面", tint: NSColor(white: 0.22, alpha: 1), action: #selector(saveClicked))
-        addActionButton(symbol: "checkmark", tip: "完成并复制 (Enter)", tint: NSColor(calibratedRed: 0.14, green: 0.68, blue: 0.32, alpha: 1), action: #selector(copyClicked))
+        // 13~16：取消 / 滚动长截图 / 保存到桌面 / 完成复制
+        addActionButton(symbol: "xmark", tip: "13. 取消 (Esc)", tint: NSColor(calibratedRed: 0.85, green: 0.22, blue: 0.22, alpha: 1), action: #selector(cancelClicked))
+        addActionButton(symbol: "arrow.up.and.down.square", tip: "14. 滚动长截图", tint: NSColor(white: 0.22, alpha: 1), action: #selector(scrollCaptureClicked))
+        addActionButton(symbol: "arrow.down.to.line", tip: "15. 保存 PNG 到桌面", tint: NSColor(white: 0.22, alpha: 1), action: #selector(saveClicked))
+        addActionButton(symbol: "checkmark", tip: "16. 完成并复制 (Enter)", tint: NSColor(calibratedRed: 0.14, green: 0.68, blue: 0.32, alpha: 1), action: #selector(copyClicked))
 
-        bar.frame = NSRect(x: 0, y: 0, width: x + 4, height: 38)
+        bar.frame = NSRect(x: 0, y: 0, width: x + 5, height: 38)
         addSubview(bar)
         toolbarView = bar
     }
 
-    // MARK: - 颜色与线宽属性子栏（选中标注工具时显示）
+    // MARK: - 颜色与线宽属性子栏
     private func setupStyleBar() {
         let bar = NSView(frame: .zero)
         bar.wantsLayer = true
@@ -263,7 +263,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
 
         var x: CGFloat = 10
 
-        // 3 档线宽圆点
         for (idx, w) in strokeWidths.enumerated() {
             let btn = NSButton(frame: NSRect(x: x, y: 4, width: 22, height: 22))
             btn.title = ""
@@ -292,7 +291,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         bar.addSubview(sep)
         x += 9
 
-        // 6 色圆点
         for (idx, color) in paletteColors.enumerated() {
             let btn = NSButton(frame: NSRect(x: x, y: 4, width: 22, height: 22))
             btn.title = ""
@@ -323,7 +321,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     }
 
     private func makeIconButton(symbol: String, tip: String, tint: NSColor) -> NSButton {
-        let btn = NSButton(frame: .zero)
+        let btn = HoverIconButton(frame: .zero)
         btn.isBordered = false
         btn.wantsLayer = true
         btn.layer?.cornerRadius = 6
@@ -339,6 +337,9 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     private func refreshToolButtons() {
         for (tool, btn) in toolButtons {
             let isSelected = (tool == selectedTool)
+            if let hoverBtn = btn as? HoverIconButton {
+                hoverBtn.isActiveTool = isSelected
+            }
             btn.layer?.backgroundColor = isSelected ? accentBlue.withAlphaComponent(0.16).cgColor : NSColor.clear.cgColor
             btn.contentTintColor = isSelected ? accentBlue : NSColor(white: 0.22, alpha: 1)
         }
@@ -371,11 +372,9 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         let styleH = styleBarView.isHidden ? 0 : (styleBarView.frame.height + 6)
         let margin: CGFloat = 10
 
-        // 水平居中对齐选区（或右对齐），确保不超出屏幕左右边界
         var barX = selectionRect.midX - barW / 2
         barX = max(12, min(bounds.width - barW - 12, barX))
 
-        // 优先放在选区下方；如果下方空间不够，放到选区上方；都不够则放在选区内部底端
         var barY = selectionRect.maxY + margin
         var styleBelow = true
         if barY + barH + styleH + 10 > bounds.height {
@@ -446,28 +445,26 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         onSave?(image)
     }
 
-    @objc private func pinClicked() {
-        commitActiveTextField()
-        guard let image = renderSelectionImage() else { return }
-        // 把 flipped 选区坐标转回全局屏幕 AppKit 坐标系
-        let globalRect = NSRect(
-            x: screenFrame.minX + selectionRect.minX,
-            y: screenFrame.maxY - selectionRect.maxY,
-            width: selectionRect.width,
-            height: selectionRect.height
-        )
-        onPin?(image, globalRect)
-    }
-
     @objc private func ocrClicked() {
         commitActiveTextField()
         guard let cgImg = renderSelectionCGImage() else { return }
         onOCR?(cgImg)
     }
 
+    @objc private func scrollCaptureClicked() {
+        commitActiveTextField()
+        guard let cgImg = renderSelectionCGImage() else { return }
+        let globalRect = NSRect(
+            x: screenFrame.minX + selectionRect.minX,
+            y: screenFrame.maxY - selectionRect.maxY,
+            width: selectionRect.width,
+            height: selectionRect.height
+        )
+        onScrollCapture?(cgImg, globalRect)
+    }
+
     // MARK: - 键盘快捷键
     override func keyDown(with event: NSEvent) {
-        // Esc 取消
         if event.keyCode == 53 {
             if activeTextField != nil {
                 activeTextField?.removeFromSuperview()
@@ -478,12 +475,10 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             onCancel?()
             return
         }
-        // Enter / Return 完成复制
         if (event.keyCode == 36 || event.keyCode == 76), hasSelection, activeTextField == nil {
             copyClicked()
             return
         }
-        // ⌘Z 撤销
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z" {
             undoClicked()
@@ -510,7 +505,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         let pt = convert(event.locationInWindow, from: nil)
         mouseLocation = pt
 
-        // 点击工具栏/子栏区域交由子控件处理
         if !toolbarView.isHidden && toolbarView.frame.contains(pt) { return }
         if !styleBarView.isHidden && styleBarView.frame.contains(pt) { return }
 
@@ -519,13 +513,11 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             return
         }
 
-        // 双击选区直接完成复制
         if event.clickCount == 2, hasSelection, isSelectionFinalized, selectedTool == nil, selectionRect.contains(pt) {
             copyClicked()
             return
         }
 
-        // 1. 若已选定且选中了标注工具 -> 在选区内绘制标注
         if hasSelection, isSelectionFinalized, let tool = selectedTool {
             guard selectionRect.contains(pt) else { return }
             if tool == .text {
@@ -553,7 +545,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
                 startPoint: pt,
                 endPoint: pt
             )
-            if tool == .pen || tool == .mosaic {
+            if tool == .pen || tool == .mosaic || tool == .highlighter {
                 item.points = [pt]
             }
             activeAnnotation = item
@@ -562,7 +554,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             return
         }
 
-        // 2. 若已选定且未选标注工具 -> 检查是否拖 8 个控制点或拖选区移动
         if hasSelection, isSelectionFinalized {
             if let handle = hitTestHandle(at: pt) {
                 dragMode = .resizing(handle: handle, originalRect: selectionRect, anchor: pt)
@@ -578,7 +569,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             }
         }
 
-        // 3. 重新开始拖拽框选
         annotations.removeAll()
         selectedTool = nil
         refreshToolButtons()
@@ -610,7 +600,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             let actualDx = next.origin.x - selectionRect.origin.x
             let actualDy = next.origin.y - selectionRect.origin.y
             selectionRect = next
-            // 同步平移已有标注
             shiftAnnotations(dx: actualDx, dy: actualDy)
             dragMode = .moving(lastPoint: pt)
             needsDisplay = true
@@ -623,7 +612,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             guard var item = activeAnnotation else { return }
             let clamped = clampToSelection(pt)
             item.endPoint = clamped
-            if item.tool == .pen || item.tool == .mosaic {
+            if item.tool == .pen || item.tool == .mosaic || item.tool == .highlighter {
                 if let last = item.points.last, hypot(clamped.x - last.x, clamped.y - last.y) >= 2.5 {
                     item.points.append(clamped)
                 }
@@ -640,7 +629,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         switch dragMode {
         case .creating:
             if selectionRect.width < 6 || selectionRect.height < 6 {
-                // 点击未拖动时取消选区，保持等待再次框选
                 hasSelection = false
                 isSelectionFinalized = false
                 selectionRect = .zero
@@ -724,10 +712,8 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // 1. 全屏冻结底图
         screenImage.draw(in: bounds)
 
-        // 2. 浅灰半透明遮罩（选区内挖空保持原图高亮清晰）
         let maskPath = NSBezierPath(rect: bounds)
         if hasSelection && selectionRect.width > 0 && selectionRect.height > 0 {
             maskPath.appendRect(selectionRect)
@@ -736,7 +722,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         NSColor.black.withAlphaComponent(0.42).setFill()
         maskPath.fill()
 
-        // 3. 绘制所有标注（限制在选区内）
         if hasSelection && selectionRect.width > 1 && selectionRect.height > 1 {
             ctx.saveGState()
             ctx.clip(to: selectionRect)
@@ -749,7 +734,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             ctx.restoreGState()
         }
 
-        // 4. 未完成选区时绘制全屏淡蓝十字辅助线
         if showCrosshair {
             accentBlue.withAlphaComponent(0.65).setStroke()
             let vLine = NSBezierPath()
@@ -765,7 +749,6 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             hLine.stroke()
         }
 
-        // 5. 选区蓝色边框 + 8 控制点 + 左上角尺寸胶囊
         if hasSelection && selectionRect.width > 1 && selectionRect.height > 1 {
             let border = NSBezierPath(rect: selectionRect)
             border.lineWidth = 1.5
@@ -811,7 +794,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         str.draw(at: NSPoint(x: badgeRect.minX + 8, y: badgeRect.minY + (badgeH - size.height) / 2))
     }
 
-    // MARK: - 绘制单个标注（画布实时预览 & 最终导出复用同一套逻辑）
+    // MARK: - 绘制单个标注（支持全部 9 种标注工具）
     private func drawAnnotation(_ item: AnnotationItem, in ctx: CGContext, offset: NSPoint = .zero) {
         let s = NSPoint(x: item.startPoint.x - offset.x, y: item.startPoint.y - offset.y)
         let e = NSPoint(x: item.endPoint.x - offset.x, y: item.endPoint.y - offset.y)
@@ -856,6 +839,20 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
                 path.line(to: NSPoint(x: p.x - offset.x, y: p.y - offset.y))
             }
             item.color.setStroke()
+            path.stroke()
+
+        case .highlighter:
+            guard item.points.count >= 2 else { break }
+            let path = NSBezierPath()
+            path.lineWidth = max(12, item.lineWidth * 4.2)
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            let first = NSPoint(x: item.points[0].x - offset.x, y: item.points[0].y - offset.y)
+            path.move(to: first)
+            for p in item.points.dropFirst() {
+                path.line(to: NSPoint(x: p.x - offset.x, y: p.y - offset.y))
+            }
+            item.color.withAlphaComponent(0.36).setStroke()
             path.stroke()
 
         case .mosaic:
@@ -1005,11 +1002,9 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         if let nsCtx = NSGraphicsContext(bitmapImageRep: rep) {
             NSGraphicsContext.current = nsCtx
             let cgCtx = nsCtx.cgContext
-            // 先绘制高清裁剪原图
             let baseImg = NSImage(cgImage: cropped, size: selectionRect.size)
             baseImg.draw(in: NSRect(origin: .zero, size: selectionRect.size))
 
-            // 翻转坐标系以与 isFlipped = true 画布 100% 对齐
             cgCtx.saveGState()
             cgCtx.translateBy(x: 0, y: selectionRect.height)
             cgCtx.scaleBy(x: 1, y: -1)
@@ -1148,136 +1143,232 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     }
 }
 
-// MARK: - 置顶贴图悬浮窗（支持拖拽、滚轮缩放、右键菜单、双击/Esc 关闭）
+/// 带鼠标悬停浅灰点亮效果的工具栏按钮
+private final class HoverIconButton: NSButton {
+    var isActiveTool: Bool = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if !isActiveTool {
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if !isActiveTool {
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
+    }
+}
+
+// MARK: - 滚动长截图引导框（镂空透传滚轮 + 底部操作条）
 @MainActor
-final class PinImageWindow: NSPanel {
-    private let image: NSImage
-    private let baseSize: NSSize
-    private var currentScale: CGFloat = 1.0
+final class ScrollCaptureGuideWindow {
+    private let borderWindow: NSPanel
+    private let controlWindow: NSPanel
+    private let statusLabel: NSTextField
 
-    var onCopy: ((NSImage) -> Void)?
-    var onSave: ((NSImage) -> Void)?
-    var onClose: (() -> Void)?
+    var onCopy: (() -> Void)?
+    var onSave: (() -> Void)?
+    var onCancel: (() -> Void)?
 
-    override var canBecomeKey: Bool { true }
-
-    init(image: NSImage, screenRect: NSRect) {
-        self.image = image
-        self.baseSize = screenRect.size
-        super.init(
-            contentRect: screenRect,
+    init(selectionGlobalRect: NSRect, screenFrame: NSRect) {
+        // 1. 选区蓝色引导框（点击/滚轮完全透传给下层页面）
+        let padded = selectionGlobalRect.insetBy(dx: -3, dy: -3)
+        borderWindow = NSPanel(
+            contentRect: padded,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        borderWindow.isFloatingPanel = true
+        borderWindow.level = .statusBar
+        borderWindow.isOpaque = false
+        borderWindow.backgroundColor = .clear
+        borderWindow.hasShadow = false
+        borderWindow.ignoresMouseEvents = true
+        borderWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        isFloatingPanel = true
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        isMovableByWindowBackground = true
-        isReleasedWhenClosed = false
+        let borderView = NSView(frame: NSRect(origin: .zero, size: padded.size))
+        borderView.wantsLayer = true
+        borderView.layer?.borderWidth = 2.5
+        borderView.layer?.borderColor = NSColor(calibratedRed: 0.16, green: 0.54, blue: 0.98, alpha: 0.95).cgColor
+        borderView.layer?.cornerRadius = 3
+        borderWindow.contentView = borderView
 
-        let content = PinImageContentView(frame: NSRect(origin: .zero, size: screenRect.size), image: image)
-        content.onDoubleClick = { [weak self] in self?.closePin() }
-        content.onScrollZoom = { [weak self] delta in self?.zoom(by: delta) }
-        content.onCopy = { [weak self] in
-            guard let self else { return }
-            self.onCopy?(self.image)
-        }
-        content.onSave = { [weak self] in
-            guard let self else { return }
-            self.onSave?(self.image)
-        }
-        content.onClose = { [weak self] in self?.closePin() }
+        // 2. 底部悬浮控制条
+        let barW: CGFloat = 430
+        let barH: CGFloat = 40
+        let barX = max(screenFrame.minX + 12, min(screenFrame.maxX - barW - 12, selectionGlobalRect.midX - barW / 2))
+        let barY = max(screenFrame.minY + 16, selectionGlobalRect.minY - barH - 12)
 
-        contentView = content
+        controlWindow = NSPanel(
+            contentRect: NSRect(x: barX, y: barY, width: barW, height: barH),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        controlWindow.isFloatingPanel = true
+        controlWindow.level = .statusBar
+        controlWindow.isOpaque = false
+        controlWindow.backgroundColor = .clear
+        controlWindow.hasShadow = true
+        controlWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: barW, height: barH))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.94).cgColor
+        container.layer?.cornerRadius = 10
+        container.layer?.borderWidth = 0.8
+        container.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+
+        statusLabel = NSTextField(labelWithString: "请向下滚动页面…")
+        statusLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        statusLabel.textColor = .white
+        statusLabel.frame = NSRect(x: 14, y: 11, width: 225, height: 18)
+        container.addSubview(statusLabel)
+
+        let cancelBtn = NSButton(title: "取消", target: nil, action: nil)
+        cancelBtn.bezelStyle = .rounded
+        cancelBtn.frame = NSRect(x: 245, y: 6, width: 52, height: 28)
+
+        let saveBtn = NSButton(title: "保存", target: nil, action: nil)
+        saveBtn.bezelStyle = .rounded
+        saveBtn.frame = NSRect(x: 302, y: 6, width: 52, height: 28)
+
+        let copyBtn = NSButton(title: "复制", target: nil, action: nil)
+        copyBtn.bezelStyle = .rounded
+        copyBtn.keyEquivalent = "\r"
+        copyBtn.frame = NSRect(x: 359, y: 6, width: 58, height: 28)
+
+        container.addSubview(cancelBtn)
+        container.addSubview(saveBtn)
+        container.addSubview(copyBtn)
+        controlWindow.contentView = container
+
+        cancelBtn.target = self
+        cancelBtn.action = #selector(handleCancel)
+        saveBtn.target = self
+        saveBtn.action = #selector(handleSave)
+        copyBtn.target = self
+        copyBtn.action = #selector(handleCopy)
     }
 
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 {
-            closePin()
-            return
-        }
-        super.keyDown(with: event)
+    func show() {
+        borderWindow.orderFrontRegardless()
+        controlWindow.orderFrontRegardless()
     }
 
-    private func zoom(by deltaY: CGFloat) {
-        let factor: CGFloat = deltaY > 0 ? 1.06 : 0.94
-        let nextScale = max(0.25, min(3.0, currentScale * factor))
-        guard abs(nextScale - currentScale) > 0.001 else { return }
-        currentScale = nextScale
-
-        let newW = baseSize.width * currentScale
-        let newH = baseSize.height * currentScale
-        let center = NSPoint(x: frame.midX, y: frame.midY)
-        let newFrame = NSRect(x: center.x - newW / 2, y: center.y - newH / 2, width: newW, height: newH)
-        setFrame(newFrame, display: true, animate: false)
+    func updateStatus(_ text: String) {
+        statusLabel.stringValue = text
     }
 
-    func closePin() {
-        orderOut(nil)
-        onClose?()
+    func closeGuide() {
+        borderWindow.orderOut(nil)
+        controlWindow.orderOut(nil)
     }
+
+    @objc private func handleCancel() { onCancel?() }
+    @objc private func handleSave() { onSave?() }
+    @objc private func handleCopy() { onCopy?() }
 }
 
-private final class PinImageContentView: NSView {
-    private let imageView: NSImageView
-    var onDoubleClick: (() -> Void)?
-    var onScrollZoom: ((CGFloat) -> Void)?
-    var onCopy: (() -> Void)?
-    var onSave: (() -> Void)?
-    var onClose: (() -> Void)?
+// MARK: - OCR 识别结果展示窗口（可滚动、可编辑、可局部选字复制，按 Esc / ⌘W 关闭）
+@MainActor
+final class OCRResultWindow: NSWindow {
+    private let textView: NSTextView
+    var onCopyText: ((String) -> Void)?
 
-    init(frame: NSRect, image: NSImage) {
-        imageView = NSImageView(frame: frame)
-        imageView.image = image
-        imageView.imageScaling = .scaleAxesIndependently
-        imageView.autoresizingMask = [.width, .height]
-        super.init(frame: frame)
+    init(text: String) {
+        let winW: CGFloat = 460
+        let winH: CGFloat = 320
+        textView = NSTextView(frame: NSRect(x: 0, y: 0, width: winW - 44, height: winH - 96))
 
-        wantsLayer = true
-        layer?.cornerRadius = 4
-        layer?.masksToBounds = true
-        layer?.borderWidth = 1.2
-        layer?.borderColor = NSColor(calibratedRed: 0.16, green: 0.54, blue: 0.98, alpha: 0.7).cgColor
-        addSubview(imageView)
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: winW, height: winH),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+
+        title = "OCR 文字识别结果"
+        level = .floating
+        isReleasedWhenClosed = false
+        minSize = NSSize(width: 340, height: 220)
+        center()
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: winW, height: winH))
+        root.autoresizingMask = [.width, .height]
+
+        // 顶部可滚动编辑文本区
+        let scrollView = NSScrollView(frame: NSRect(x: 16, y: 54, width: winW - 32, height: winH - 70))
+        scrollView.autoresizingMask = [.width, .height]
+        scrollView.hasVerticalScroller = true
+        scrollView.borderType = .bezelBorder
+
+        textView.string = text
+        textView.font = .systemFont(ofSize: 14)
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.autoresizingMask = [.width]
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+        scrollView.documentView = textView
+        root.addSubview(scrollView)
+
+        // 底部状态与按钮栏
+        let count = text.replacingOccurrences(of: "\n", with: "").count
+        let tipLabel = NSTextField(labelWithString: "已自动复制到剪贴板 · 共 \(count) 字")
+        tipLabel.font = .systemFont(ofSize: 12)
+        tipLabel.textColor = .secondaryLabelColor
+        tipLabel.frame = NSRect(x: 16, y: 18, width: 250, height: 18)
+        tipLabel.autoresizingMask = [.maxXMargin, .maxYMargin]
+        root.addSubview(tipLabel)
+
+        let closeBtn = NSButton(title: "关闭", target: nil, action: nil)
+        closeBtn.bezelStyle = .rounded
+        closeBtn.keyEquivalent = "\u{1b}"
+        closeBtn.frame = NSRect(x: winW - 82, y: 12, width: 66, height: 28)
+        closeBtn.autoresizingMask = [.minXMargin, .maxYMargin]
+        root.addSubview(closeBtn)
+
+        let copyBtn = NSButton(title: "复制全部", target: nil, action: nil)
+        copyBtn.bezelStyle = .rounded
+        copyBtn.keyEquivalent = "\r"
+        copyBtn.frame = NSRect(x: winW - 174, y: 12, width: 84, height: 28)
+        copyBtn.autoresizingMask = [.minXMargin, .maxYMargin]
+        root.addSubview(copyBtn)
+
+        contentView = root
+
+        closeBtn.target = self
+        closeBtn.action = #selector(dismissWindow)
+        copyBtn.target = self
+        copyBtn.action = #selector(handleCopyAll)
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 {
-            onDoubleClick?()
-            return
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+            close()
+            return true
         }
-        super.mouseDown(with: event)
+        return super.performKeyEquivalent(with: event)
     }
 
-    override func scrollWheel(with event: NSEvent) {
-        onScrollZoom?(event.scrollingDeltaY)
+    @objc private func handleCopyAll() {
+        onCopyText?(textView.string)
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        let m = NSMenu()
-        let copyItem = NSMenuItem(title: "复制图片", action: #selector(handleCopy), keyEquivalent: "")
-        copyItem.target = self
-        let saveItem = NSMenuItem(title: "保存到桌面", action: #selector(handleSave), keyEquivalent: "")
-        saveItem.target = self
-        let closeItem = NSMenuItem(title: "关闭贴图 (双击)", action: #selector(handleClose), keyEquivalent: "")
-        closeItem.target = self
-        m.addItem(copyItem)
-        m.addItem(saveItem)
-        m.addItem(NSMenuItem.separator())
-        m.addItem(closeItem)
-        return m
+    @objc private func dismissWindow() {
+        close()
     }
-
-    @objc private func handleCopy() { onCopy?() }
-    @objc private func handleSave() { onSave?() }
-    @objc private func handleClose() { onClose?() }
 }

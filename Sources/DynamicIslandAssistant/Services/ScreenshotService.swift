@@ -1,9 +1,9 @@
 import AppKit
 import Carbon
 import Vision
-import ImageIO
+import ScreenCaptureKit
 
-/// 区域截图核心服务：管理 Option+W 全局热键、无声高清抓屏、离线 Vision OCR、剪贴板/桌面导出与贴图窗口
+/// 区域截图核心服务：管理 Option+A 全局热键、原生 ScreenCaptureKit 高清抓屏、滚动长截图拼接、离线 Vision OCR、剪贴板/桌面导出与贴图窗口
 @MainActor
 final class ScreenshotService {
     private static weak var sharedForHotKey: ScreenshotService?
@@ -12,16 +12,23 @@ final class ScreenshotService {
     private var eventHandlerRef: EventHandlerRef?
 
     private var overlayWindow: ScreenshotOverlayWindow?
-    private var pinnedWindows: [PinImageWindow] = []
+    private var scrollGuideWindow: ScrollCaptureGuideWindow?
+    private var scrollTimer: Timer?
+    private var stitchedCGImage: CGImage?
+    private var lastScrollFrame: CGImage?
+    private var scrollCaptureCount: Int = 0
+    private var isScrollCapturingFrame: Bool = false
+
+    private var ocrResultWindow: OCRResultWindow?
     private var hudWindow: FloatingHUDWindow?
 
-    /// 当前是否处于全屏截图选区状态
+    /// 当前是否处于全屏截图选区或长截图状态
     private(set) var isCapturing: Bool = false
 
     /// 热键触发回调（由 AppDelegate 接管，便于先收起灵动岛再抓屏）
     var onHotKeyTriggered: (() -> Void)?
 
-    // MARK: - Carbon 全局热键（Option + W，免辅助功能权限）
+    // MARK: - Carbon 全局热键（Option + A，免辅助功能权限）
     func registerHotKey() {
         unregisterHotKey()
         Self.sharedForHotKey = self
@@ -47,10 +54,10 @@ final class ScreenshotService {
             &eventHandlerRef
         )
 
-        // 'DIA1' 签名 + ID 1，快捷键 Option + W (kVK_ANSI_W = 0x0D)
+        // 'DIA1' 签名 + ID 1，快捷键 Option + A (kVK_ANSI_A = 0x00)
         let hotKeyID = EventHotKeyID(signature: OSType(0x44494131), id: 1)
         RegisterEventHotKey(
-            UInt32(kVK_ANSI_W),
+            UInt32(kVK_ANSI_A),
             UInt32(optionKey),
             hotKeyID,
             GetApplicationEventTarget(),
@@ -82,74 +89,84 @@ final class ScreenshotService {
         }
     }
 
-    // MARK: - 启动全屏冻结截图
+    // MARK: - 启动原生 ScreenCaptureKit 全屏冻结截图
     func startCapture() {
         guard !isCapturing else { return }
         isCapturing = true
 
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+        let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
 
-        guard let targetScreen = screen else {
+        guard let targetScreen else {
             isCapturing = false
             return
         }
 
-        let displayIndex = activeDisplayIndex(for: targetScreen)
         let targetFrame = targetScreen.frame
-        let tmpPath = NSTemporaryDirectory() + "dia_capture_\(UUID().uuidString).png"
+        let targetDisplayID = displayID(for: targetScreen)
+        let scale = targetScreen.backingScaleFactor
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            var args = ["-x", "-t", "png"]
-            if let displayIndex, NSScreen.screens.count > 1 {
-                args.append(contentsOf: ["-D", "\(displayIndex)"])
-            }
-            args.append(tmpPath)
-            process.arguments = args
-
+        Task { [weak self] in
             do {
-                try process.run()
-                process.waitUntilExit()
+                let cgImage = try await Self.captureDisplayImage(
+                    displayID: targetDisplayID,
+                    scale: scale,
+                    excludingBundleID: Bundle.main.bundleIdentifier
+                )
+                await MainActor.run {
+                    guard let self, self.isCapturing else { return }
+                    let resolvedScreen = NSScreen.screens.first(where: { $0.frame == targetFrame })
+                        ?? NSScreen.main
+                        ?? NSScreen.screens.first
+                    guard let resolvedScreen else {
+                        self.isCapturing = false
+                        return
+                    }
+                    self.presentOverlay(screen: resolvedScreen, cgImage: cgImage)
+                }
             } catch {
-                DispatchQueue.main.async {
-                    self?.isCapturing = false
-                    self?.showHUD("截图失败，请检查屏幕录制权限")
-                }
-                return
-            }
-
-            let fileURL = URL(fileURLWithPath: tmpPath)
-            defer { try? FileManager.default.removeItem(at: fileURL) }
-
-            guard process.terminationStatus == 0,
-                  let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
-                  let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-                DispatchQueue.main.async {
-                    self?.isCapturing = false
-                    self?.showHUD("无法获取屏幕画面，请在系统设置开启屏幕录制权限")
-                }
-                return
-            }
-
-            DispatchQueue.main.async {
-                guard let self, self.isCapturing else { return }
-                let resolvedScreen = NSScreen.screens.first(where: { $0.frame == targetFrame })
-                    ?? NSScreen.main
-                    ?? NSScreen.screens.first
-                guard let resolvedScreen else {
+                await MainActor.run {
+                    guard let self else { return }
                     self.isCapturing = false
-                    return
+                    self.showHUD("请先在「系统设置 → 录屏与系统录音」开启灵动岛助手权限", duration: 2.8)
                 }
-                self.presentOverlay(screen: resolvedScreen, cgImage: cgImage)
             }
         }
     }
 
+    /// 调用 macOS 14+ 原生 ScreenCaptureKit 抓取指定显示器的全分辨率 Retina 图像
+    private static func captureDisplayImage(
+        displayID: CGDirectDisplayID?,
+        scale: CGFloat,
+        excludingBundleID: String?
+    ) async throws -> CGImage {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first
+        guard let display else {
+            throw NSError(domain: "ScreenshotService", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到可用显示器"])
+        }
+
+        let excludedApps: [SCRunningApplication]
+        if let bid = excludingBundleID {
+            excludedApps = content.applications.filter { $0.bundleIdentifier == bid }
+        } else {
+            excludedApps = []
+        }
+
+        let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+        let config = SCStreamConfiguration()
+        config.width = Int(CGFloat(display.width) * scale)
+        config.height = Int(CGFloat(display.height) * scale)
+        config.scalesToFit = false
+        config.showsCursor = false
+
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+
     func cancelCapture() {
+        stopScrollCapture()
         overlayWindow?.orderOut(nil)
         overlayWindow = nil
         isCapturing = false
@@ -176,11 +193,6 @@ final class ScreenshotService {
                 self.showHUD("保存截图失败")
             }
         }
-        overlay.onPin = { [weak self] image, screenRect in
-            guard let self else { return }
-            self.cancelCapture()
-            self.pinImage(image, at: screenRect)
-        }
         overlay.onOCR = { [weak self] cgImg in
             guard let self else { return }
             self.cancelCapture()
@@ -190,12 +202,15 @@ final class ScreenshotService {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setString(text, forType: .string)
-                    let count = text.replacingOccurrences(of: "\n", with: "").count
-                    self.showHUD("OCR 已复制 \(count) 字到剪贴板")
+                    self.showOCRResultWindow(text: text)
                 } else {
                     self.showHUD("未识别到文字内容")
                 }
             }
+        }
+        overlay.onScrollCapture = { [weak self] initialCG, globalRect in
+            guard let self else { return }
+            self.beginScrollCapture(initialCG: initialCG, globalRect: globalRect, screen: screen)
         }
 
         overlayWindow = overlay
@@ -203,24 +218,223 @@ final class ScreenshotService {
         overlay.makeKeyAndOrderFront(nil)
     }
 
-    // MARK: - 贴图悬浮窗管理
-    private func pinImage(_ image: NSImage, at screenRect: NSRect) {
-        let pinWin = PinImageWindow(image: image, screenRect: screenRect)
-        pinWin.onCopy = { [weak self] img in
-            self?.copyImageToPasteboard(img)
-            self?.showHUD("已复制贴图到剪贴板")
+    // MARK: - 滚动长截图（免辅助功能权限：用户自由滚动页面，后台自动比对重叠行无缝拼接）
+    private func beginScrollCapture(initialCG: CGImage, globalRect: NSRect, screen: NSScreen) {
+        overlayWindow?.orderOut(nil)
+        overlayWindow = nil
+
+        stitchedCGImage = initialCG
+        lastScrollFrame = initialCG
+        scrollCaptureCount = 1
+        isScrollCapturingFrame = false
+
+        let guide = ScrollCaptureGuideWindow(selectionGlobalRect: globalRect, screenFrame: screen.frame)
+        guide.updateStatus("请向下滚动页面 · 已捕获 1 屏")
+        guide.onCancel = { [weak self] in
+            self?.cancelCapture()
         }
-        pinWin.onSave = { [weak self] img in
-            if let url = self?.saveImageToDesktop(img) {
-                self?.showHUD("已保存到桌面：\(url.lastPathComponent)")
+        guide.onCopy = { [weak self] in
+            guard let self, let cg = self.stitchedCGImage else {
+                self?.cancelCapture()
+                return
+            }
+            let scale = screen.backingScaleFactor
+            let img = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
+            self.copyImageToPasteboard(img)
+            self.cancelCapture()
+            self.showHUD("已复制长截图到剪贴板（共 \(self.scrollCaptureCount) 屏）")
+        }
+        guide.onSave = { [weak self] in
+            guard let self, let cg = self.stitchedCGImage else {
+                self?.cancelCapture()
+                return
+            }
+            let scale = screen.backingScaleFactor
+            let img = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
+            let url = self.saveImageToDesktop(img)
+            self.cancelCapture()
+            if let url {
+                self.showHUD("长截图已保存到桌面：\(url.lastPathComponent)")
+            } else {
+                self.showHUD("保存长截图失败")
             }
         }
-        pinWin.onClose = { [weak self, weak pinWin] in
-            guard let self, let pinWin else { return }
-            self.pinnedWindows.removeAll { $0 === pinWin }
+        scrollGuideWindow = guide
+        guide.show()
+
+        let targetDisplayID = displayID(for: screen)
+        let scale = screen.backingScaleFactor
+        let screenFrame = screen.frame
+
+        // 每 0.35s 采样一次选区画面，发现画面向下滚动时自动无缝拼接
+        scrollTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isCapturing, !self.isScrollCapturingFrame else { return }
+                self.isScrollCapturingFrame = true
+                defer { self.isScrollCapturingFrame = false }
+
+                do {
+                    let fullCG = try await Self.captureDisplayImage(
+                        displayID: targetDisplayID,
+                        scale: scale,
+                        excludingBundleID: Bundle.main.bundleIdentifier
+                    )
+                    let flippedY = screenFrame.maxY - globalRect.maxY
+                    let cropRect = CGRect(
+                        x: round((globalRect.minX - screenFrame.minX) * scale),
+                        y: round(flippedY * scale),
+                        width: max(1, round(globalRect.width * scale)),
+                        height: max(1, round(globalRect.height * scale))
+                    )
+                    guard let frameCG = fullCG.cropping(to: cropRect),
+                          let prevCG = self.lastScrollFrame,
+                          let currentStitched = self.stitchedCGImage else {
+                        return
+                    }
+
+                    if let newAppended = Self.stitchIfScrolledDown(stitched: currentStitched, previous: prevCG, next: frameCG) {
+                        self.stitchedCGImage = newAppended
+                        self.lastScrollFrame = frameCG
+                        self.scrollCaptureCount += 1
+                        let heightPx = newAppended.height
+                        self.scrollGuideWindow?.updateStatus("向下滚动继续拼接 · 已捕获 \(self.scrollCaptureCount) 屏 (\(heightPx)px)")
+                    }
+                } catch {
+                    // 单帧跳过，不中断拼接
+                }
+            }
         }
-        pinnedWindows.append(pinWin)
-        pinWin.makeKeyAndOrderFront(nil)
+    }
+
+    private func stopScrollCapture() {
+        scrollTimer?.invalidate()
+        scrollTimer = nil
+        scrollGuideWindow?.closeGuide()
+        scrollGuideWindow = nil
+        stitchedCGImage = nil
+        lastScrollFrame = nil
+        isScrollCapturingFrame = false
+    }
+
+    /// 检测新帧相对上一帧是否向下滚动，若找到重叠带则无缝拼接返回新长图
+    private static func stitchIfScrolledDown(stitched: CGImage, previous: CGImage, next: CGImage) -> CGImage? {
+        guard previous.width == next.width, previous.height == next.height else { return nil }
+        let w = previous.width
+        let h = previous.height
+        guard w >= 20, h >= 40 else { return nil }
+
+        guard let prevData = extractGrayscaleRows(from: previous),
+              let nextData = extractGrayscaleRows(from: next) else {
+            return nil
+        }
+
+        // 先检测两帧是否几乎没动（静止则跳过）
+        var diffSum: Int = 0
+        let sampleStride = max(1, (w * h) / 4000)
+        var samples = 0
+        var idx = 0
+        while idx < prevData.count {
+            diffSum += abs(Int(prevData[idx]) - Int(nextData[idx]))
+            samples += 1
+            idx += sampleStride
+        }
+        if samples > 0 && (diffSum / samples) < 2 {
+            return nil
+        }
+
+        // 在 previous 下半部分找一段连续模板带，到 next 上半部分匹配它出现的新行号
+        let bandHeight = min(24, h / 6)
+        let prevAnchorRow = h - bandHeight - min(16, h / 10)
+        guard prevAnchorRow > bandHeight else { return nil }
+
+        var bestShift = 0
+        var bestScore = Int.max
+        let maxShift = h - bandHeight - 8
+
+        for shift in 8..<maxShift {
+            let nextRowStart = prevAnchorRow - shift
+            if nextRowStart < 0 { break }
+
+            var error = 0
+            let colStep = max(1, w / 48)
+            var count = 0
+            for r in stride(from: 0, to: bandHeight, by: 2) {
+                let pBase = (prevAnchorRow + r) * w
+                let nBase = (nextRowStart + r) * w
+                for c in stride(from: 0, to: w, by: colStep) {
+                    error += abs(Int(prevData[pBase + c]) - Int(nextData[nBase + c]))
+                    count += 1
+                }
+            }
+            let avgErr = count > 0 ? error / count : Int.max
+            if avgErr < bestScore {
+                bestScore = avgErr
+                bestShift = shift
+            }
+        }
+
+        // 重叠匹配误差足够小才确认拼接（避免误拼闪烁内容）
+        guard bestShift >= 8, bestScore <= 12 else { return nil }
+
+        let appendHeight = bestShift
+        let newTotalH = stitched.height + appendHeight
+        guard newTotalH <= 24000 else { return nil }
+
+        let appendCropRect = CGRect(x: 0, y: h - appendHeight, width: w, height: appendHeight)
+        guard let appendSlice = next.cropping(to: appendCropRect) else { return nil }
+
+        guard let colorSpace = stitched.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: newTotalH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+
+        // CGContext 原点在左下角：旧长图画在上方，新追加切片画在底部
+        ctx.draw(stitched, in: CGRect(x: 0, y: appendHeight, width: w, height: stitched.height))
+        ctx.draw(appendSlice, in: CGRect(x: 0, y: 0, width: w, height: appendHeight))
+        return ctx.makeImage()
+    }
+
+    private static func extractGrayscaleRows(from image: CGImage) -> [UInt8]? {
+        let w = image.width
+        let h = image.height
+        var buffer = [UInt8](repeating: 0, count: w * h)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &buffer,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return nil
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return buffer
+    }
+
+    // MARK: - OCR 识别结果弹窗
+    private func showOCRResultWindow(text: String) {
+        ocrResultWindow?.close()
+        let win = OCRResultWindow(text: text)
+        win.onCopyText = { [weak self] content in
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(content, forType: .string)
+            self?.showHUD("已复制全部识别文字")
+        }
+        ocrResultWindow = win
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
     }
 
     // MARK: - 剪贴板 & 桌面导出
@@ -295,21 +509,11 @@ final class ScreenshotService {
         }
     }
 
-    // MARK: - 查找屏幕对应的 screencapture -D 索引（1-based）
-    private func activeDisplayIndex(for screen: NSScreen) -> Int? {
-        guard let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+    private func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
+        guard let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
             return nil
         }
-        let targetID = CGDirectDisplayID(screenNumber.uint32Value)
-        var displayCount: UInt32 = 0
-        CGGetActiveDisplayList(0, nil, &displayCount)
-        guard displayCount > 0 else { return nil }
-        var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
-        CGGetActiveDisplayList(displayCount, &displays, &displayCount)
-        if let idx = displays.firstIndex(of: targetID) {
-            return idx + 1
-        }
-        return nil
+        return CGDirectDisplayID(num.uint32Value)
     }
 }
 

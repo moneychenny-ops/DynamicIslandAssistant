@@ -285,7 +285,7 @@ struct NotchContainerView: View {
                 .onHover { hovering in
                     appState.hoveredTopItem = hovering ? "screenshot" : (appState.hoveredTopItem == "screenshot" ? nil : appState.hoveredTopItem)
                 }
-                .help("区域截图 (⌥W)")
+                .help("区域截图 (⌥A)")
 
                 Spacer(minLength: 0)
 

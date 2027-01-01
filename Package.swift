@@ -23,7 +23,8 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("Vision")
+                .linkedFramework("Vision"),
+                .linkedFramework("ScreenCaptureKit")
             ]
         )
     ]
