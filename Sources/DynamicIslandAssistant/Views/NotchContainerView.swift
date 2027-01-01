@@ -15,6 +15,7 @@ struct NotchContainerView: View {
     var onCollapse: () -> Void
     var onExpand: () -> Void
     var onOpenSettings: () -> Void
+    var onStartScreenshot: () -> Void
 
     private var mainScreen: NSScreen? {
         NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main ?? NSScreen.screens.first
@@ -263,8 +264,31 @@ struct NotchContainerView: View {
             Color.clear
                 .frame(width: NotchMetrics.hardwareNotchSafeWidth)
 
-            // 刘海右侧快捷工具与设置组
+            // 刘海右侧快捷工具与设置组（红框位置紧贴刘海右侧放截图入口）
             HStack(spacing: 8) {
+                let shotHovered = appState.hoveredTopItem == "screenshot"
+                Button {
+                    onStartScreenshot()
+                } label: {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(shotHovered ? .white : .white.opacity(0.65))
+                        .frame(width: 34, height: 32)
+                        .background(
+                            shotHovered ? Color.white.opacity(0.14) : Color.clear,
+                            in: Circle()
+                        )
+                        .contentShape(Circle())
+                        .animation(.easeInOut(duration: 0.14), value: shotHovered)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    appState.hoveredTopItem = hovering ? "screenshot" : (appState.hoveredTopItem == "screenshot" ? nil : appState.hoveredTopItem)
+                }
+                .help("区域截图 (⌥W)")
+
+                Spacer(minLength: 0)
+
                 topIconButton(tab: .tools, symbol: "camera.viewfinder", tip: "前置镜子与快捷工具")
 
                 let settingsHovered = appState.hoveredTopItem == "settings"

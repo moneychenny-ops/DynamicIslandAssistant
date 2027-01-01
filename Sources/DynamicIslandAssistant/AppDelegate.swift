@@ -77,6 +77,7 @@ final class NotchPanel: NSPanel {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let appState = AppState()
+    private let screenshotService = ScreenshotService()
     private var panel: NotchPanel?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
@@ -96,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupNotchPanel()
         setupMouseMonitors()
         setupKeyMonitor()
+        setupScreenshotHotKey()
 
         // 监听标签页切换：变高时立刻扩画布，变矮时等弹簧动画结束后再收画布，保证全程丝滑不裁切
         appState.$selectedTab
@@ -144,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        screenshotService.unregisterHotKey()
         appState.cameraService.stop()
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
@@ -230,7 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             audio: appState.audioService,
             onCollapse: { [weak self] in self?.collapseIsland(force: true) },
             onExpand: { [weak self] in self?.expandIsland() },
-            onOpenSettings: { [weak self] in self?.openSettingsWindow() }
+            onOpenSettings: { [weak self] in self?.openSettingsWindow() },
+            onStartScreenshot: { [weak self] in self?.triggerScreenshot() }
         )
 
         let hosting = NSHostingView(rootView: rootView)
@@ -283,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleMouseEvent(_ event: NSEvent) {
+        if screenshotService.isCapturing { return }
         guard let screen = targetScreen() else { return }
         let mouse = NSEvent.mouseLocation
 
@@ -451,5 +456,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quitAction() {
         NSApp.terminate(nil)
+    }
+
+    // MARK: - 区域截图入口与全局热键 (Option + W)
+    private func setupScreenshotHotKey() {
+        screenshotService.onHotKeyTriggered = { [weak self] in
+            self?.triggerScreenshot()
+        }
+        screenshotService.registerHotKey()
+    }
+
+    func triggerScreenshot() {
+        if appState.isExpanded {
+            collapseIsland(force: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
+                self?.screenshotService.startCapture()
+            }
+        } else {
+            screenshotService.startCapture()
+        }
     }
 }
