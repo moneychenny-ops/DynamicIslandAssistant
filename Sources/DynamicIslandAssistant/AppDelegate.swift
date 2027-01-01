@@ -234,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onCollapse: { [weak self] in self?.collapseIsland(force: true) },
             onExpand: { [weak self] in self?.expandIsland() },
             onOpenSettings: { [weak self] in self?.openSettingsWindow() },
-            onStartScreenshot: { [weak self] in self?.triggerScreenshot() }
+            onStartScreenshot: { [weak self] in self?.triggerScreenshot(fromTopBar: true) }
         )
 
         let hosting = NSHostingView(rootView: rootView)
@@ -356,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
-        let screenW = screen.frame.width
+        var dockWindowCount = 0
         for info in list {
             let owner = info[kCGWindowOwnerName as String] as? String ?? ""
             let name = info[kCGWindowName as String] as? String ?? ""
@@ -364,27 +364,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
             guard alpha > 0.01 else { continue }
 
-            // 1. 任意进程出现 Mission Control / Exposé 窗口
+            // 1. 任意进程出现 Mission Control / Exposé / 调度中心窗口
             if name.localizedCaseInsensitiveContains("Mission Control")
-                || name.localizedCaseInsensitiveContains("Exposé") {
+                || name.localizedCaseInsensitiveContains("Exposé")
+                || name.contains("调度中心") {
                 return true
             }
 
             let boundsDict = info[kCGWindowBounds as String] as? [String: Any]
             let w = (boundsDict?["Width"] as? CGFloat) ?? CGFloat((boundsDict?["Width"] as? Double) ?? 0)
             let h = (boundsDict?["Height"] as? CGFloat) ?? CGFloat((boundsDict?["Height"] as? Double) ?? 0)
-            let y = (boundsDict?["Y"] as? CGFloat) ?? CGFloat((boundsDict?["Y"] as? Double) ?? 0)
 
-            // 2. Dock 进程：正常桌面仅存在底部/侧边 layer==20 的矮 Dock 栏；
-            //    进入调度中心时 Dock 会出现非 layer==20 的覆盖层、大面积缩略图画布或顶部桌面切换栏
-            if owner == "Dock" {
-                if layer != 20 && (w >= 100 && h >= 40) {
+            // 2. Dock / 程序坞进程：正常桌面仅存在单个 layer==20 && name=="Dock" 的常驻层；
+            //    进入调度中心时会出现非 layer==20 的覆盖层或新增桌面空间栏/缩略图窗口
+            if owner == "Dock" || owner == "程序坞" {
+                dockWindowCount += 1
+                if dockWindowCount >= 2 {
                     return true
                 }
-                if w >= 300 && h >= 160 {
+                if layer != 20 && w >= 100 && h >= 40 {
                     return true
                 }
-                if y <= 60 && w >= screenW * 0.4 && h >= 30 {
+                if name != "Dock" && !name.isEmpty {
                     return true
                 }
             }
@@ -507,22 +508,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
-    // MARK: - 区域截图入口与全局热键 (Option + W)
+    // MARK: - 区域截图入口与全局热键 (Option + A)
     private func setupScreenshotHotKey() {
         screenshotService.onHotKeyTriggered = { [weak self] in
-            self?.triggerScreenshot()
+            // 快捷键 Option+A：所见即所得，保留当前屏幕所有内容（含展开中的灵动岛）
+            self?.triggerScreenshot(fromTopBar: false)
+        }
+        screenshotService.onCaptureStateChanged = { [weak self] capturing in
+            // 截图遮罩期间临时让灵动岛窗口透传鼠标事件，确保从顶部灵动岛区域也能直接按下拖框
+            self?.panel?.ignoresMouseEvents = capturing
         }
         screenshotService.registerHotKey()
     }
 
-    func triggerScreenshot() {
-        if appState.isExpanded {
+    func triggerScreenshot(fromTopBar: Bool) {
+        if fromTopBar && appState.isExpanded {
+            // 点击顶栏剪刀图标时，先自动收起灵动岛再抓屏，避免挡住桌面
             collapseIsland(force: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
-                self?.screenshotService.startCapture()
+                self?.screenshotService.startCapture(includeSelfWindows: false)
             }
         } else {
-            screenshotService.startCapture()
+            screenshotService.startCapture(includeSelfWindows: !fromTopBar)
         }
     }
 }

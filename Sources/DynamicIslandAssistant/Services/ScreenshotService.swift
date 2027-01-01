@@ -23,10 +23,18 @@ final class ScreenshotService {
     private var hudWindow: FloatingHUDWindow?
 
     /// 当前是否处于全屏截图选区或长截图状态
-    private(set) var isCapturing: Bool = false
+    private(set) var isCapturing: Bool = false {
+        didSet {
+            if oldValue != isCapturing {
+                onCaptureStateChanged?(isCapturing)
+            }
+        }
+    }
 
     /// 热键触发回调（由 AppDelegate 接管，便于先收起灵动岛再抓屏）
     var onHotKeyTriggered: (() -> Void)?
+    /// 截图状态变更回调（用于在遮罩显示期间临时让灵动岛窗口透传鼠标事件，退出时恢复）
+    var onCaptureStateChanged: ((Bool) -> Void)?
 
     // MARK: - Carbon 全局热键（Option + A，免辅助功能权限）
     func registerHotKey() {
@@ -90,7 +98,8 @@ final class ScreenshotService {
     }
 
     // MARK: - 启动原生 ScreenCaptureKit 全屏冻结截图
-    func startCapture() {
+    /// - Parameter includeSelfWindows: true 时所见即所得保留灵动岛本身（适用于 Option+A 热键）；false 时排除灵动岛自身（适用于点击顶栏剪刀图标）
+    func startCapture(includeSelfWindows: Bool = true) {
         guard !isCapturing else { return }
         isCapturing = true
 
@@ -107,13 +116,14 @@ final class ScreenshotService {
         let targetFrame = targetScreen.frame
         let targetDisplayID = displayID(for: targetScreen)
         let scale = targetScreen.backingScaleFactor
+        let excludedBundleID = includeSelfWindows ? nil : Bundle.main.bundleIdentifier
 
         Task { [weak self] in
             do {
                 let cgImage = try await Self.captureDisplayImage(
                     displayID: targetDisplayID,
                     scale: scale,
-                    excludingBundleID: Bundle.main.bundleIdentifier
+                    excludingBundleID: excludedBundleID
                 )
                 await MainActor.run {
                     guard let self, self.isCapturing else { return }
@@ -214,8 +224,7 @@ final class ScreenshotService {
         }
 
         overlayWindow = overlay
-        NSApp.activate(ignoringOtherApps: true)
-        overlay.makeKeyAndOrderFront(nil)
+        overlay.presentFullScreen()
     }
 
     // MARK: - 滚动长截图（免辅助功能权限：用户自由滚动页面，后台自动比对重叠行无缝拼接）

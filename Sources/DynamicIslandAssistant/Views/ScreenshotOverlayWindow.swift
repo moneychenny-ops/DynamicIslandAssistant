@@ -24,21 +24,29 @@ struct AnnotationItem {
     var numberIndex: Int = 1
 }
 
-// MARK: - 全屏截图遮罩窗口
+// MARK: - 全屏截图遮罩窗口（使用 CGShieldingWindowLevel 最高屏蔽层 + 全局顶边鼠标兜底，确保屏幕最顶边 0pt 起即可框选）
 @MainActor
-final class ScreenshotOverlayWindow: NSWindow {
+final class ScreenshotOverlayWindow: NSPanel {
     var onCancel: (() -> Void)?
     var onCopy: ((NSImage) -> Void)?
     var onSave: ((NSImage) -> Void)?
     var onOCR: ((CGImage) -> Void)?
     var onScrollCapture: ((CGImage, NSRect) -> Void)?
 
+    private let targetScreenFrame: NSRect
     private var canvasView: ScreenshotCanvasView!
+    private var globalMonitor: Any?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    /// 禁止 macOS 自动把无边框全屏遮罩窗口下压避让菜单栏/刘海，确保屏幕最顶边 0pt 起即可框选截图
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
     init(screen: NSScreen, cgImage: CGImage) {
+        self.targetScreenFrame = screen.frame
         super.init(
             contentRect: screen.frame,
             styleMask: [.borderless],
@@ -46,8 +54,10 @@ final class ScreenshotOverlayWindow: NSWindow {
             defer: false
         )
 
-        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 1)
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        isFloatingPanel = true
+        hidesOnDeactivate = false
+        level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         isOpaque = true
         backgroundColor = .clear
         hasShadow = false
@@ -55,6 +65,7 @@ final class ScreenshotOverlayWindow: NSWindow {
         isReleasedWhenClosed = false
 
         let canvas = ScreenshotCanvasView(frame: NSRect(origin: .zero, size: screen.frame.size), cgImage: cgImage, screenFrame: screen.frame)
+        canvas.autoresizingMask = [.width, .height]
         canvas.onCancel = { [weak self] in self?.onCancel?() }
         canvas.onCopy = { [weak self] img in self?.onCopy?(img) }
         canvas.onSave = { [weak self] img in self?.onSave?(img) }
@@ -63,7 +74,39 @@ final class ScreenshotOverlayWindow: NSWindow {
 
         self.canvasView = canvas
         self.contentView = canvas
+        setFrame(screen.frame, display: true)
         makeFirstResponder(canvas)
+    }
+
+    func presentFullScreen() {
+        setFrame(targetScreenFrame, display: true)
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+        setFrame(targetScreenFrame, display: true)
+        makeFirstResponder(canvasView)
+        installGlobalTopEdgeFallback()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        if let m = globalMonitor {
+            NSEvent.removeMonitor(m)
+            globalMonitor = nil
+        }
+        super.orderOut(sender)
+    }
+
+    /// 兜底：若鼠标贴在屏幕最顶边菜单栏/刘海切口处按下被 WindowServer 拦截，通过全局事件无缝接管框选
+    private func installGlobalTopEdgeFallback() {
+        if let m = globalMonitor {
+            NSEvent.removeMonitor(m)
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .mouseMoved]
+        ) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.canvasView.handleGlobalFallbackMouseEvent(event)
+            }
+        }
     }
 }
 
@@ -488,6 +531,44 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     }
 
     // MARK: - 鼠标交互
+    private var isDrivenByGlobalFallback: Bool = false
+
+    func handleGlobalFallbackMouseEvent(_ event: NSEvent) {
+        let global = NSEvent.mouseLocation
+        guard global.x >= screenFrame.minX && global.x <= screenFrame.maxX,
+              global.y >= screenFrame.minY && global.y <= screenFrame.maxY + 4 else { return }
+        let flippedPt = clampedPoint(NSPoint(
+            x: global.x - screenFrame.minX,
+            y: screenFrame.maxY - global.y
+        ))
+
+        switch event.type {
+        case .mouseMoved:
+            mouseLocation = flippedPt
+            if !hasSelection { needsDisplay = true }
+        case .rightMouseDown:
+            onCancel?()
+        case .leftMouseDown:
+            guard case .none = dragMode else { return }
+            isDrivenByGlobalFallback = true
+            window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            processPointerDown(at: flippedPt, clickCount: event.clickCount)
+        case .leftMouseDragged:
+            guard isDrivenByGlobalFallback || {
+                if case .none = dragMode { return false }
+                return true
+            }() else { return }
+            processPointerDragged(to: flippedPt)
+        case .leftMouseUp:
+            guard isDrivenByGlobalFallback else { return }
+            isDrivenByGlobalFallback = false
+            processPointerUp()
+        default:
+            break
+        }
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         mouseLocation = pt
@@ -502,7 +583,12 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        isDrivenByGlobalFallback = false
         let pt = convert(event.locationInWindow, from: nil)
+        processPointerDown(at: pt, clickCount: event.clickCount)
+    }
+
+    private func processPointerDown(at pt: NSPoint, clickCount: Int) {
         mouseLocation = pt
 
         if !toolbarView.isHidden && toolbarView.frame.contains(pt) { return }
@@ -513,7 +599,7 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
             return
         }
 
-        if event.clickCount == 2, hasSelection, isSelectionFinalized, selectedTool == nil, selectionRect.contains(pt) {
+        if clickCount == 2, hasSelection, isSelectionFinalized, selectedTool == nil, selectionRect.contains(pt) {
             copyClicked()
             return
         }
@@ -584,6 +670,10 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
 
     override func mouseDragged(with event: NSEvent) {
         let pt = clampedPoint(convert(event.locationInWindow, from: nil))
+        processPointerDragged(to: pt)
+    }
+
+    private func processPointerDragged(to pt: NSPoint) {
         mouseLocation = pt
 
         switch dragMode {
@@ -626,6 +716,11 @@ private final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        isDrivenByGlobalFallback = false
+        processPointerUp()
+    }
+
+    private func processPointerUp() {
         switch dragMode {
         case .creating:
             if selectionRect.width < 6 || selectionRect.height < 6 {
