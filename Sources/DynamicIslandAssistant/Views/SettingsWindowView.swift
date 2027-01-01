@@ -32,7 +32,7 @@ struct SettingsWindowView: View {
                 }
 
                 Section("关于 灵动岛助手") {
-                    LabeledContent("当前版本", value: "v1.0.3（原生 SwiftUI + CoreAudio）")
+                    LabeledContent("当前版本", value: "v1.0.4（原生 SwiftUI + CoreAudio）")
                     LabeledContent("本地数据目录", value: "~/Library/Application Support/DynamicIslandAssistant")
                 }
             }

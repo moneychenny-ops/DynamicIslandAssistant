@@ -56,57 +56,30 @@ struct AudioTabView: View {
                 .padding(.vertical, 8)
                 .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
 
-                // 下排：真实音频输出设备一键切换条 + 音乐播放控制
-                HStack(spacing: 10) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(audio.outputDevices) { dev in
-                                let selected = dev.id == audio.currentOutputDeviceID
-                                Button {
-                                    audio.selectOutputDevice(dev)
-                                    appState.showToast("输出已切换至 \(dev.name)")
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: dev.name.contains("AirPods") || dev.name.contains("耳机") ? "headphones" : "hifispeaker.fill")
-                                            .font(.system(size: 10))
-                                        Text(dev.name)
-                                            .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(selected ? Color.white.opacity(0.22) : Color.white.opacity(0.06), in: Capsule())
-                                    .foregroundStyle(selected ? .white : .white.opacity(0.65))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    // 音乐播放快捷控制（带实时专辑缩略图）
+                // 下排：真实音频输出设备一键切换条
+                ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        if let art = media.artwork {
-                            Image(nsImage: art)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 22, height: 22)
-                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                        ForEach(audio.outputDevices) { dev in
+                            let selected = dev.id == audio.currentOutputDeviceID
+                            Button {
+                                audio.selectOutputDevice(dev)
+                                appState.showToast("输出已切换至 \(dev.name)")
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: dev.name.contains("AirPods") || dev.name.contains("耳机") ? "headphones" : "hifispeaker.fill")
+                                        .font(.system(size: 10.5))
+                                    Text(dev.name)
+                                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(selected ? Color.white.opacity(0.22) : Color.white.opacity(0.07), in: Capsule())
+                                .foregroundStyle(selected ? .white : .white.opacity(0.68))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        Button { media.previousTrack() } label: {
-                            Image(systemName: "backward.fill").font(.system(size: 11))
-                        }.buttonStyle(.plain)
-                        Button { media.togglePlayPause() } label: {
-                            Image(systemName: media.nowPlaying.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.system(size: 20))
-                        }.buttonStyle(.plain)
-                        Button { media.nextTrack() } label: {
-                            Image(systemName: "forward.fill").font(.system(size: 11))
-                        }.buttonStyle(.plain)
                     }
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.08), in: Capsule())
                 }
             }
             .padding(10)

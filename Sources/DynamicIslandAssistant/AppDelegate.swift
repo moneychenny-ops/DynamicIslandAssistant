@@ -86,13 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var localKeyMonitor: Any?
     private var collapseWorkItem: DispatchWorkItem?
     private var resizeWorkItem: DispatchWorkItem?
+    private var lastExpandTime: Date = .distantPast
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
         setupMainMenu()
-        setupMenuBar()
         setupNotchPanel()
         setupMouseMonitors()
         setupKeyMonitor()
@@ -289,11 +289,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if appState.isExpanded {
             let visibleHeight = appState.selectedTab.expandedHeight + 18
             let visibleWidth = NotchMetrics.expandedWidth + NotchMetrics.shoulderRadius * 2 + 24
+            // 上边缘向上多扩 20pt，确保鼠标贴紧屏幕最顶边（y == maxY）时仍判定在热区内
             let activeRect = NSRect(
                 x: screen.frame.midX - visibleWidth / 2,
                 y: screen.frame.maxY - visibleHeight,
                 width: visibleWidth,
-                height: visibleHeight
+                height: visibleHeight + 20
             )
 
             // 点击外部空白处：立即收起（锁定状态除外）
@@ -304,16 +305,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
 
-            // 鼠标移动：在灵动岛内则取消收起计时；离开灵动岛 0.2 秒后自动平滑收起
+            // 鼠标移动：在灵动岛内则取消收起计时；离开灵动岛 0.2 秒后自动平滑收起（刚展开 0.35s 内不误收）
             if activeRect.contains(mouse) {
                 collapseWorkItem?.cancel()
-            } else if !appState.isPinned && !isEditingText() && !hasActivePopupMenu() {
+            } else if Date().timeIntervalSince(lastExpandTime) > 0.35 && !appState.isPinned && !isEditingText() && !hasActivePopupMenu() {
                 scheduleCollapse(after: 0.2)
             }
             return
         }
 
-        // 收起态：鼠标移入顶部刘海区域或拖文件靠近顶部自动唤醒
+        // 收起态：鼠标移入顶部刘海区域或拖文件靠近顶部自动唤醒（上边缘多扩 20pt 覆盖最顶边）
         guard event.type == .mouseMoved || event.type == .leftMouseDragged else { return }
         let hasIndicators = !appState.stealthCollapsedMode || appState.mediaService.nowPlaying.isPlaying || appState.pomodoroService.isRunning
         let triggerWidth = NotchMetrics.collapsedWidth(hasSideIndicators: hasIndicators, screen: screen) + 12
@@ -322,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             x: screen.frame.midX - triggerWidth / 2,
             y: screen.frame.maxY - triggerHeight,
             width: triggerWidth,
-            height: triggerHeight
+            height: triggerHeight + 20
         )
 
         if triggerRect.contains(mouse) {
@@ -355,12 +356,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func expandIsland() {
         collapseWorkItem?.cancel()
         resizeWorkItem?.cancel()
+        lastExpandTime = Date()
         guard let panel else { return }
 
-        // 先把画布展开到位，再在下一帧触发 SwiftUI 液态弹簧生长动画
+        // 先把画布展开到位并立刻激活窗口，确保滑入刘海瞬间所有悬停高亮与点击零延迟响应
         let targetFrame = frameForState(expanded: true)
         panel.setFrame(targetFrame, display: true, animate: false)
-        panel.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
