@@ -132,6 +132,7 @@ final class AppState: ObservableObject {
     let launcherService = AppLauncherService()
     let audioService = AudioService()
     let localSendService = LocalSendService()
+    let bluesnoozeService = BluesnoozeService()
 
     private var saveWorkItem: DispatchWorkItem?
     private var toastWorkItem: DispatchWorkItem?
@@ -156,6 +157,10 @@ final class AppState: ObservableObject {
         startTodoAutoCleanup()
 
         localSendService.onStatusToast = { [weak self] message in
+            self?.showToast(message)
+        }
+
+        bluesnoozeService.onStatusToast = { [weak self] message in
             self?.showToast(message)
         }
 

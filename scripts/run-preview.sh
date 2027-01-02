@@ -50,6 +50,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>灵动岛助手需要与音乐播放器通信，以同步显示正在播放的曲目与控制播放。</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>灵动岛助手需要访问本地网络，以通过 LocalSend 与同一 Wi-Fi 下的手机和电脑高速互传文件。</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>灵动岛助手需要蓝牙权限，以在 Mac 休眠时自动关闭蓝牙、唤醒时自动恢复（Bluesnooze）。</string>
 </dict>
 </plist>
 EOF

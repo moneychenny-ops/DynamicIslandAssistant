@@ -12,6 +12,7 @@ struct NotchContainerView: View {
     @ObservedObject var launcher: AppLauncherService
     @ObservedObject var audio: AudioService
     @ObservedObject var localSend: LocalSendService
+    @ObservedObject var bluesnooze: BluesnoozeService
 
     var onCollapse: () -> Void
     var onExpand: () -> Void
@@ -293,6 +294,35 @@ struct NotchContainerView: View {
                     appState.hoveredTopItem = hovering ? "screenshot" : (appState.hoveredTopItem == "screenshot" ? nil : appState.hoveredTopItem)
                 }
                 .help("区域截图 (⌥A)")
+
+                // 休眠自动关蓝牙（Bluesnooze 原生融合）
+                let snoozeHovered = appState.hoveredTopItem == "bluesnooze"
+                Button {
+                    bluesnooze.toggle()
+                } label: {
+                    Image(systemName: bluesnooze.isEnabled ? "moon.zzz.fill" : "moon.zzz")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(
+                            bluesnooze.isEnabled
+                                ? Color(red: 0.38, green: 0.68, blue: 1.0)
+                                : (snoozeHovered ? .white : .white.opacity(0.5))
+                        )
+                        .frame(width: 34, height: 32)
+                        .background(
+                            snoozeHovered
+                                ? Color.white.opacity(0.14)
+                                : (bluesnooze.isEnabled ? Color(red: 0.25, green: 0.55, blue: 1.0).opacity(0.18) : Color.clear),
+                            in: Circle()
+                        )
+                        .contentShape(Circle())
+                        .animation(.easeInOut(duration: 0.14), value: snoozeHovered)
+                        .animation(.easeInOut(duration: 0.16), value: bluesnooze.isEnabled)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    appState.hoveredTopItem = hovering ? "bluesnooze" : (appState.hoveredTopItem == "bluesnooze" ? nil : appState.hoveredTopItem)
+                }
+                .help(bluesnooze.isEnabled ? "休眠自动关蓝牙：已开启（点击关闭）" : "休眠自动关蓝牙：已关闭（点击开启）")
 
                 Spacer(minLength: 0)
 

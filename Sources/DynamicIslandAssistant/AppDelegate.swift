@@ -238,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             launcher: appState.launcherService,
             audio: appState.audioService,
             localSend: appState.localSendService,
+            bluesnooze: appState.bluesnoozeService,
             onCollapse: { [weak self] in self?.collapseIsland(force: true) },
             onExpand: { [weak self] in self?.expandIsland() },
             onOpenSettings: { [weak self] in self?.openSettingsWindow() },
