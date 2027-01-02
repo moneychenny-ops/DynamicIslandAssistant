@@ -59,6 +59,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>灵动岛助手需要访问前置摄像头，以提供快捷照镜子功能（仅在你手动开启时使用，收起自动关闭）。</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>灵动岛助手需要与 Apple Music 通信，以同步显示正在播放的曲目、专辑封面与播放控制。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>灵动岛助手需要访问本地网络，以通过 LocalSend 与同一 Wi-Fi 下的手机和电脑高速互传文件。</string>
 </dict>
 </plist>
 EOF

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 
 /// 灵动岛尺寸常量（自动读取 MacBook 真实硬件刘海宽高，零误差贴合）
 enum NotchMetrics {
@@ -85,6 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var localKeyMonitor: Any?
+    private var fileDragWakeTimer: Timer?
+    private var lastIdleDragPasteboardCount: Int = NSPasteboard(name: .drag).changeCount
+    private var dragStartMouseLocation: NSPoint? = nil
     private var collapseWorkItem: DispatchWorkItem?
     private var resizeWorkItem: DispatchWorkItem?
     private var lastExpandTime: Date = .distantPast
@@ -96,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMainMenu()
         setupNotchPanel()
         setupMouseMonitors()
+        setupFileDragWakeMonitor()
         setupKeyMonitor()
         setupScreenshotHotKey()
 
@@ -146,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        fileDragWakeTimer?.invalidate()
         screenshotService.unregisterHotKey()
         appState.cameraService.stop()
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
@@ -231,6 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             camera: appState.cameraService,
             launcher: appState.launcherService,
             audio: appState.audioService,
+            localSend: appState.localSendService,
             onCollapse: { [weak self] in self?.collapseIsland(force: true) },
             onExpand: { [weak self] in self?.expandIsland() },
             onOpenSettings: { [weak self] in self?.openSettingsWindow() },
@@ -286,6 +293,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 监听跨应用拖拽文件（Finder / 桌面拖文件移向刘海区）：自动弹开「文件暂存 + LocalSend」页面，松手前不收起
+    private func setupFileDragWakeMonitor() {
+        lastIdleDragPasteboardCount = NSPasteboard(name: .drag).changeCount
+        fileDragWakeTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.checkExternalFileDragNearNotch()
+            }
+        }
+    }
+
+    private func checkExternalFileDragNearNotch() {
+        guard !screenshotService.isCapturing else { return }
+        let dragPB = NSPasteboard(name: .drag)
+
+        // 未按下鼠标左键时刷新基线计数与起点，零开销返回
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else {
+            lastIdleDragPasteboardCount = dragPB.changeCount
+            dragStartMouseLocation = nil
+            return
+        }
+
+        let mouse = NSEvent.mouseLocation
+        if dragStartMouseLocation == nil {
+            dragStartMouseLocation = mouse
+        }
+
+        guard let screen = targetScreen() else { return }
+        let startPt = dragStartMouseLocation ?? mouse
+        let movedDist = hypot(mouse.x - startPt.x, mouse.y - startPt.y)
+        let startedBelowMenuBar = startPt.y < (screen.frame.maxY - 56)
+        let pasteboardChanged = dragPB.changeCount != lastIdleDragPasteboardCount
+
+        // 只要系统拖拽粘贴板变化，或从菜单栏下方按住左键拖拽超过 20pt，即判定正在拖拽文件/内容
+        guard pasteboardChanged || (startedBelowMenuBar && movedDist >= 20) else {
+            return
+        }
+
+        // 正在拖拽文件期间绝不自动收起灵动岛，方便从容拖向右侧设备名字
+        collapseWorkItem?.cancel()
+
+        if !appState.isExpanded {
+            let wakeWidth: CGFloat = 360
+            let wakeHeight: CGFloat = 56
+            let wakeRect = NSRect(
+                x: screen.frame.midX - wakeWidth / 2,
+                y: screen.frame.maxY - wakeHeight,
+                width: wakeWidth,
+                height: wakeHeight + 24
+            )
+            if wakeRect.contains(mouse) && !isMissionControlActive(on: screen) {
+                appState.selectedTab = .shelf
+                expandIsland(forFileDrag: true)
+            }
+        } else {
+            // 若灵动岛已展开但在其他标签页，拖着文件移入灵动岛时自动切到传文件界面
+            let visibleHeight = appState.selectedTab.expandedHeight + 18
+            let visibleWidth = NotchMetrics.expandedWidth + NotchMetrics.shoulderRadius * 2 + 24
+            let activeRect = NSRect(
+                x: screen.frame.midX - visibleWidth / 2,
+                y: screen.frame.maxY - visibleHeight,
+                width: visibleWidth,
+                height: visibleHeight + 20
+            )
+            if activeRect.contains(mouse) && appState.selectedTab != .shelf {
+                appState.selectedTab = .shelf
+            }
+        }
+    }
+
     private func handleMouseEvent(_ event: NSEvent) {
         if screenshotService.isCapturing { return }
         guard let screen = targetScreen() else { return }
@@ -310,8 +386,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
 
-            // 鼠标移动：在灵动岛内则取消收起计时；离开灵动岛 0.2 秒后自动平滑收起（刚展开 0.35s 内不误收）
-            if activeRect.contains(mouse) {
+            // 鼠标移动：在灵动岛内或正在按住鼠标拖拽文件时取消收起计时；离开灵动岛 0.2 秒后自动平滑收起
+            if activeRect.contains(mouse) || NSEvent.pressedMouseButtons != 0 {
                 collapseWorkItem?.cancel()
             } else if Date().timeIntervalSince(lastExpandTime) > 0.35 && !appState.isPinned && !isEditingText() && !hasActivePopupMenu() {
                 scheduleCollapse(after: 0.2)
@@ -408,17 +484,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    func expandIsland() {
+    func expandIsland(forFileDrag: Bool = false) {
         collapseWorkItem?.cancel()
         resizeWorkItem?.cancel()
         lastExpandTime = Date()
         guard let panel else { return }
 
-        // 先把画布展开到位并立刻激活窗口，确保滑入刘海瞬间所有悬停高亮与点击零延迟响应
+        // 先把画布展开到位；文件拖拽唤起时不抢占 Finder 前台焦点，防止打断系统拖拽会话
         let targetFrame = frameForState(expanded: true)
         panel.setFrame(targetFrame, display: true, animate: false)
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        if forFileDrag {
+            panel.orderFrontRegardless()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        }
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

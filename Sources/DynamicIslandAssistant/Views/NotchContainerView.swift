@@ -11,6 +11,7 @@ struct NotchContainerView: View {
     @ObservedObject var camera: CameraService
     @ObservedObject var launcher: AppLauncherService
     @ObservedObject var audio: AudioService
+    @ObservedObject var localSend: LocalSendService
 
     var onCollapse: () -> Void
     var onExpand: () -> Void
@@ -88,9 +89,6 @@ struct NotchContainerView: View {
                 )
                 .animation(.spring(response: 0.34, dampingFraction: 0.88), value: appState.isExpanded)
                 .animation(.spring(response: 0.34, dampingFraction: 0.86), value: appState.selectedTab)
-                .onDrop(of: [.fileURL], isTargeted: $appState.isDraggingOver) { providers in
-                    handleFileDrop(providers: providers)
-                }
 
                 // 右下角悬浮锁定按钮（对标参考图 1~4）
                 if appState.isExpanded {
@@ -187,10 +185,19 @@ struct NotchContainerView: View {
                 .padding(.trailing, 6)
             }
         }
-        .frame(height: notchH)
+        .frame(width: bodyWidth, height: notchH)
         .contentShape(Rectangle())
         .onTapGesture {
             onExpand()
+        }
+        .onDrop(of: [.fileURL], isTargeted: $appState.isDraggingOver) { providers in
+            handleFileDrop(providers: providers)
+        }
+        .onChange(of: appState.isDraggingOver) { _, dragging in
+            if dragging && !appState.isExpanded {
+                appState.selectedTab = .shelf
+                onExpand()
+            }
         }
     }
 
@@ -209,7 +216,7 @@ struct NotchContainerView: View {
                 case .launcher:
                     LauncherTabView(launcher: launcher, onLaunched: { onCollapse() })
                 case .shelf:
-                    ShelfClipboardTabView(appState: appState, clipboard: clipboard)
+                    ShelfClipboardTabView(appState: appState, clipboard: clipboard, localSend: localSend)
                 case .tasks:
                     TodoNoteTabView(appState: appState)
                 case .audio:

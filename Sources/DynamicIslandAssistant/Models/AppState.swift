@@ -131,6 +131,7 @@ final class AppState: ObservableObject {
     let cameraService = CameraService()
     let launcherService = AppLauncherService()
     let audioService = AudioService()
+    let localSendService = LocalSendService()
 
     private var saveWorkItem: DispatchWorkItem?
     private var toastWorkItem: DispatchWorkItem?
@@ -153,6 +154,10 @@ final class AppState: ObservableObject {
         launcherService.scanApps()
         audioService.refresh()
         startTodoAutoCleanup()
+
+        localSendService.onStatusToast = { [weak self] message in
+            self?.showToast(message)
+        }
 
         // 番茄钟结束时弹出岛内提示
         pomodoroService.onSessionFinished = { [weak self] message in
