@@ -130,8 +130,9 @@ class QuickRecorderController: NSObject, SCStreamDelegate, SCStreamOutput, AVCap
     }
     
     /// 宿主（灵动岛助手）启动时调用，完成 QuickRecorder 全部默认配置、窗口和快捷键初始化
+    /// 注意：启动时仅做无弹窗权限检测（CGPreflightScreenCaptureAccess），绝不主动触发录屏弹窗
     func bootstrapForHost() {
-        scPerm = SCContext.updateAvailableContentSync() != nil
+        scPerm = CGPreflightScreenCaptureAccess()
         
         lazy var userDesktop = (NSSearchPathForDirectoriesInDomains(.desktopDirectory, .userDomainMask, true) as [String]).first!
         

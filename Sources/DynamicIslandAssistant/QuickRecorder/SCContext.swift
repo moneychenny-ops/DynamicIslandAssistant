@@ -70,9 +70,7 @@ class SCContext {
             if let error = error {
                 switch error {
                 case SCStreamError.userDeclined:
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-                        self.updateAvailableContent() {_ in}
-                    }
+                    print("ScreenCapture permission declined by user.")
                 default:
                     print("Error: failed to fetch available content: ".local, error.localizedDescription)
                 }
@@ -249,7 +247,6 @@ class SCContext {
             if alert.runModal() == .alertFirstButtonReturn {
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
             }
-            NSApp.terminate(self)
         }
     }
     
