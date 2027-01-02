@@ -9,6 +9,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
     case shelf = "文件暂存"
     case tasks = "待办剪贴"
     case audio = "音频控制"
+    case recorder = "屏幕录制"
     case tools = "镜子设置"
 
     var id: String { rawValue }
@@ -20,6 +21,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .shelf: return "folder.fill"
         case .tasks: return "checklist"
         case .audio: return "speaker.wave.2.fill"
+        case .recorder: return "record.circle"
         case .tools: return "gearshape.fill"
         }
     }

@@ -11,6 +11,13 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp ".build/debug/DynamicIslandAssistant" "$APP_DIR/Contents/MacOS/DynamicIslandAssistant"
+# 拷贝 SwiftPM 生成的资源 bundle（含 QuickRecorder 中文本地化与图标资源）
+for b in .build/debug/*.bundle; do
+    [ -d "$b" ] && cp -R "$b" "$APP_DIR/Contents/Resources/"
+done
+# 同步一份 zh-Hans.lproj 到主 App Resources，确保所有 SwiftUI LocalizedStringKey 菜单 100% 显示中文
+mkdir -p "$APP_DIR/Contents/Resources/zh-Hans.lproj"
+cp "Sources/DynamicIslandAssistant/QuickRecorder/Resources/zh-Hans.lproj/Localizable.strings" "$APP_DIR/Contents/Resources/zh-Hans.lproj/Localizable.strings"
 if [ -f "Resources/AppIcon.icns" ]; then
     cp "Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 fi
@@ -21,7 +28,11 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>zh-Hans</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh-Hans</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>灵动岛助手</string>
     <key>CFBundleExecutable</key>
@@ -52,6 +63,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>灵动岛助手需要访问本地网络，以通过 LocalSend 与同一 Wi-Fi 下的手机和电脑高速互传文件。</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>灵动岛助手需要蓝牙权限，以在 Mac 休眠时自动关闭蓝牙、唤醒时自动恢复（Bluesnooze）。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>灵动岛助手需要访问麦克风，以在屏幕录制时同步录制麦克风声音。</string>
 </dict>
 </plist>
 EOF

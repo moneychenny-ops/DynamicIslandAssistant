@@ -13,11 +13,13 @@ struct NotchContainerView: View {
     @ObservedObject var audio: AudioService
     @ObservedObject var localSend: LocalSendService
     @ObservedObject var bluesnooze: BluesnoozeService
+    @ObservedObject var recorder: QuickRecorderBridge
 
     var onCollapse: () -> Void
     var onExpand: () -> Void
     var onOpenSettings: () -> Void
     var onStartScreenshot: () -> Void
+    var onToggleRecorder: () -> Void
 
     private var mainScreen: NSScreen? {
         NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main ?? NSScreen.screens.first
@@ -222,6 +224,8 @@ struct NotchContainerView: View {
                     TodoNoteTabView(appState: appState)
                 case .audio:
                     AudioTabView(appState: appState, media: media, audio: audio)
+                case .recorder:
+                    RecorderTabView(appState: appState, recorder: recorder, onCollapse: onCollapse)
                 case .tools:
                     ToolsTabView(appState: appState, weather: weather, camera: camera)
                 }
@@ -323,6 +327,40 @@ struct NotchContainerView: View {
                     appState.hoveredTopItem = hovering ? "bluesnooze" : (appState.hoveredTopItem == "bluesnooze" ? nil : appState.hoveredTopItem)
                 }
                 .help(bluesnooze.isEnabled ? "休眠自动关蓝牙：已开启（点击关闭）" : "休眠自动关蓝牙：已关闭（点击开启）")
+
+                // 屏幕录制（QuickRecorder 100% 原生融合：未录制时切到灵动岛内嵌录屏面板，录制中点击直接停止）
+                let recSelected = appState.selectedTab == .recorder
+                let recHovered = appState.hoveredTopItem == "recorder"
+                Button {
+                    if recorder.isRecording {
+                        onToggleRecorder()
+                    } else {
+                        appState.selectedTab = .recorder
+                    }
+                } label: {
+                    Image(systemName: recorder.isRecording ? "stop.circle.fill" : "record.circle")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(
+                            recorder.isRecording
+                                ? Color(red: 0.96, green: 0.28, blue: 0.28)
+                                : (recSelected ? .white : (recHovered ? .white : .white.opacity(0.65)))
+                        )
+                        .frame(width: 34, height: 32)
+                        .background(
+                            recorder.isRecording
+                                ? Color.red.opacity(0.22)
+                                : (recSelected ? Color.white.opacity(0.2) : (recHovered ? Color.white.opacity(0.14) : Color.clear)),
+                            in: Circle()
+                        )
+                        .contentShape(Circle())
+                        .animation(.easeInOut(duration: 0.14), value: recHovered)
+                        .animation(.easeInOut(duration: 0.16), value: recorder.isRecording)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    appState.hoveredTopItem = hovering ? "recorder" : (appState.hoveredTopItem == "recorder" ? nil : appState.hoveredTopItem)
+                }
+                .help(recorder.isRecording ? "正在录屏（点击停止录制）" : "屏幕录制 (QuickRecorder)")
 
                 Spacer(minLength: 0)
 

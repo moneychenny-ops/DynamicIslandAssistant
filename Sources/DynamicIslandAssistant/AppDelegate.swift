@@ -103,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupFileDragWakeMonitor()
         setupKeyMonitor()
         setupScreenshotHotKey()
+        QuickRecorderBridge.shared.bootstrapIfNeeded()
 
         // 监听标签页切换：变高时立刻扩画布，变矮时等弹簧动画结束后再收画布，保证全程丝滑不裁切
         appState.$selectedTab
@@ -239,10 +240,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             audio: appState.audioService,
             localSend: appState.localSendService,
             bluesnooze: appState.bluesnoozeService,
+            recorder: QuickRecorderBridge.shared,
             onCollapse: { [weak self] in self?.collapseIsland(force: true) },
             onExpand: { [weak self] in self?.expandIsland() },
             onOpenSettings: { [weak self] in self?.openSettingsWindow() },
-            onStartScreenshot: { [weak self] in self?.triggerScreenshot(fromTopBar: true) }
+            onStartScreenshot: { [weak self] in self?.triggerScreenshot(fromTopBar: true) },
+            onToggleRecorder: { [weak self] in
+                self?.collapseIsland(force: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    QuickRecorderBridge.shared.handleTopBarTap()
+                }
+            }
         )
 
         let hosting = NSHostingView(rootView: rootView)
